@@ -45,6 +45,12 @@ class DeliveryStatus(models.TextChoices):
 
 class AgentRun(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        "pantry.User",
+        on_delete=models.CASCADE,
+        db_column="user_id",
+        related_name="agent_runs",
+    )
     run_type = models.CharField(max_length=24, choices=AgentRunType.choices)
     trigger_context = models.JSONField(default=dict)
     current_state = models.CharField(
@@ -62,9 +68,9 @@ class AgentRun(models.Model):
     class Meta:
         db_table = "agent_runs"
         indexes = [
+            models.Index(fields=["user", "-created_at"], name="idx_agent_runs_user_created"),
             models.Index(fields=["run_type"], name="idx_agent_runs_run_type"),
             models.Index(fields=["current_state"], name="idx_agent_runs_current_state"),
-            models.Index(fields=["-created_at"], name="idx_agent_runs_created_at"),
         ]
         constraints = [
             models.CheckConstraint(
@@ -112,6 +118,12 @@ class AgentStateTransition(models.Model):
 
 class ChannelCommunication(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        "pantry.User",
+        on_delete=models.CASCADE,
+        db_column="user_id",
+        related_name="communications",
+    )
     channel = models.CharField(
         max_length=24,
         choices=CommunicationChannel.choices,
@@ -146,9 +158,10 @@ class ChannelCommunication(models.Model):
     class Meta:
         db_table = "channel_communications"
         indexes = [
-            models.Index(fields=["channel", "-created_at"], name="idx_channel_comms_channel_created"),
+            models.Index(fields=["user", "-created_at"], name="idx_ch_comms_user_created"),
+            models.Index(fields=["channel", "-created_at"], name="idx_ch_comms_chan_created"),
             models.Index(fields=["direction"], name="idx_channel_comms_direction"),
-            models.Index(fields=["delivery_status"], name="idx_channel_comms_delivery_status"),
+            models.Index(fields=["delivery_status"], name="idx_ch_comms_deliv_status"),
         ]
 
     def __str__(self) -> str:

@@ -3,7 +3,7 @@ from decimal import Decimal
 from datetime import time
 from django.contrib.postgres.indexes import GinIndex
 from django.db import models
-from django.db.models import F, Q
+from django.db.models import Q
 
 
 class PantryCategory(models.TextChoices):
@@ -37,13 +37,33 @@ def default_audit_days() -> list[str]:
 
 
 def default_meal_times() -> dict[str, str]:
-    return {"BREAKFAST": "09:00", "LUNCH": "14:00", "DINNER": "20:00"}
+    return {"BREAKFAST": "07:30", "LUNCH": "13:30", "DINNER": "20:00"}
+
+
+class User(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    email = models.EmailField(unique=True)
+    name = models.CharField(max_length=120)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "users"
+
+    def __str__(self) -> str:
+        return f"{self.name} <{self.email}>"
 
 
 class PantryItem(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        db_column="user_id",
+        related_name="pantry_items",
+    )
     name = models.CharField(max_length=120)
-    normalized_name = models.CharField(max_length=120, unique=True)
+    normalized_name = models.CharField(max_length=120)
     category = models.CharField(
         max_length=16,
         choices=PantryCategory.choices,
@@ -60,14 +80,18 @@ class PantryItem(models.Model):
     class Meta:
         db_table = "pantry_items"
         indexes = [
-            models.Index(fields=["category"], name="idx_pantry_items_category"),
+            models.Index(fields=["user", "category"], name="idx_pantry_user_category"),
             models.Index(
-                fields=["expires_at"],
-                name="idx_pantry_items_expires_at",
+                fields=["user", "expires_at"],
+                name="idx_pantry_user_expires",
                 condition=Q(quantity__gt=Decimal("0.00")),
             ),
         ]
         constraints = [
+            models.UniqueConstraint(
+                fields=["user", "normalized_name", "unit"],
+                name="uq_pantry_user_norm_unit",
+            ),
             models.CheckConstraint(
                 condition=Q(quantity__gte=Decimal("0.00")),
                 name="pantry_item_quantity_non_negative",
@@ -83,7 +107,13 @@ class PantryItem(models.Model):
 
 
 class UserPreference(models.Model):
-    id = models.SmallIntegerField(primary_key=True, default=1)
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE,
+        db_column="user_id",
+        related_name="preferences",
+    )
     audit_days = models.JSONField(default=default_audit_days)
     audit_time = models.TimeField(default=time(8, 0, 0))
     meal_times = models.JSONField(default=default_meal_times)
@@ -91,19 +121,19 @@ class UserPreference(models.Model):
 
     class Meta:
         db_table = "user_preferences"
-        constraints = [
-            models.CheckConstraint(
-                condition=Q(id=1),
-                name="user_preferences_singleton",
-            )
-        ]
 
     def __str__(self) -> str:
-        return "UserPreference(singleton)"
+        return f"UserPreference({self.user_id})"
 
 
 class MealSuggestion(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        db_column="user_id",
+        related_name="meal_suggestions",
+    )
     run = models.ForeignKey(
         "agent_core.AgentRun",
         on_delete=models.CASCADE,
@@ -126,10 +156,10 @@ class MealSuggestion(models.Model):
     class Meta:
         db_table = "meal_suggestions"
         indexes = [
-            models.Index(fields=["meal_type"], name="idx_meal_suggestions_meal_type"),
-            models.Index(fields=["status"], name="idx_meal_suggestions_status"),
-            models.Index(fields=["-created_at"], name="idx_meal_suggestions_created_at"),
-            GinIndex(fields=["ingredients"], name="idx_meal_suggestions_ingredients_gin"),
+            models.Index(fields=["user", "meal_type"], name="idx_meal_user_type"),
+            models.Index(fields=["user", "status"], name="idx_meal_user_status"),
+            models.Index(fields=["-created_at"], name="idx_meal_sugg_created_at"),
+            GinIndex(fields=["ingredients"], name="idx_meal_sugg_ing_gin"),
         ]
         constraints = [
             models.CheckConstraint(
