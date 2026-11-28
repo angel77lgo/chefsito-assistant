@@ -114,8 +114,14 @@ def _build_meal_plan_prompt(
 def _build_ticket_extraction_prompt(*, raw_text: str) -> str:
     return (
         "Extrae los productos de abarrotes de este ticket de compra o texto en artículos estructurados de despensa. "
-        "Extrae exactamente la cantidad numérica y su unidad según corresponda: "
-        "gramos (`g`), kilogramos (`kg`), mililitros (`ml`), litros (`l`) o piezas (`pcs`), sin hacer conversiones.\n"
+        "Usa unidades `g`, `kg`, `ml`, `l` o `pcs`. "
+        "Interpreta medidas comunes en México: "
+        "`1/4` o `un cuarto` = 250 `g` (o 250 `ml` en líquidos), "
+        "`medio cuarto` = 125 `g` (o 125 `ml`), "
+        "`1/2` o `medio` = 500 `g` (o 500 `ml`), "
+        "`3/4` = 750 `g` (o 750 `ml`), "
+        "`kilo`/`kg` = `kg`, `litro`/`L` = `l`, "
+        "`docena` = 12 `pcs`, `media docena` = 6 `pcs`.\n"
         f"Ticket:\n{raw_text}"
     )
 
