@@ -1,10 +1,17 @@
-from django.contrib.auth.hashers import make_password
+from datetime import datetime, timedelta, timezone
+import jwt
+from django.conf import settings
+from django.contrib.auth.hashers import check_password, make_password
 from django.db import transaction
 from apps.pantry.models import User, UserPreference
 
 
 class EmailAlreadyRegisteredError(Exception):
     """Raised when attempting to register an email that already exists."""
+
+
+class InvalidCredentialsError(Exception):
+    """Raised when email or password authentication fails."""
 
 
 @transaction.atomic
@@ -26,3 +33,35 @@ def register_user(*, email: str, name: str, password: str) -> User:
     )
     UserPreference.objects.create(user=user)
     return user
+
+
+def authenticate_user(*, email: str, password: str) -> dict:
+    """
+    Validates user credentials and returns signed JWT access & refresh tokens.
+    """
+    normalized_email = email.strip().lower()
+    user = User.objects.filter(email=normalized_email, is_active=True).first()
+    if user is None or not check_password(password, user.password):
+        raise InvalidCredentialsError("Invalid email or password.")
+
+    now = datetime.now(timezone.utc)
+    access_payload = {
+        "sub": str(user.id),
+        "email": user.email,
+        "type": "access",
+        "iat": now,
+        "exp": now + timedelta(minutes=60),
+    }
+    refresh_payload = {
+        "sub": str(user.id),
+        "type": "refresh",
+        "iat": now,
+        "exp": now + timedelta(days=7),
+    }
+
+    return {
+        "access_token": jwt.encode(access_payload, settings.SECRET_KEY, algorithm="HS256"),
+        "refresh_token": jwt.encode(refresh_payload, settings.SECRET_KEY, algorithm="HS256"),
+        "token_type": "bearer",
+        "user": user,
+    }
