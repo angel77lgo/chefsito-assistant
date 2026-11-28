@@ -3,7 +3,7 @@ import jwt
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import transaction
-from apps.pantry.image_service import (
+from apps.pantry.services.image_service import (
     ImageTooLargeError,
     InvalidImageError,
     process_image,

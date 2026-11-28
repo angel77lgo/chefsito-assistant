@@ -2,7 +2,7 @@ from ninja import File, NinjaAPI, Schema, UploadedFile
 from ninja.errors import HttpError
 from pydantic import Field
 from apps.api.auth import JWTAuth
-from apps.pantry.services import (
+from apps.pantry.services.user_service import (
     EmailAlreadyRegisteredError,
     ImageTooLargeError,
     InvalidCredentialsError,
