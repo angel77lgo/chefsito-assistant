@@ -2,6 +2,7 @@ from ninja import File, NinjaAPI, Schema, UploadedFile
 from ninja.errors import HttpError
 from pydantic import Field
 from apps.api.auth import JWTAuth
+from apps.pantry.services.pantry_service import add_pantry_items_from_text
 from apps.pantry.services.user_service import (
     EmailAlreadyRegisteredError,
     ImageTooLargeError,
@@ -46,6 +47,19 @@ class ImageUploadOut(Schema):
     url: str
     content_type: str
     size: int
+
+
+class PantryTextIn(Schema):
+    text: str = Field(..., min_length=1, max_length=4000)
+
+
+class PantryItemOut(Schema):
+    id: str
+    name: str
+    category: str
+    quantity: float
+    unit: str
+    expires_at: str
 
 
 @api.post("/users/register/", response={201: UserOut})
@@ -104,3 +118,19 @@ def upload_image_endpoint(request, file: UploadedFile = File(...)):
         raise HttpError(413, str(exc))
 
     return 201, result
+
+
+@api.post("/pantry/text/", auth=JWTAuth(), response={201: list[PantryItemOut]})
+def add_pantry_text_endpoint(request, payload: PantryTextIn):
+    items = add_pantry_items_from_text(user=request.auth, text=payload.text)
+    return 201, [
+        {
+            "id": str(item.id),
+            "name": item.name,
+            "category": item.category,
+            "quantity": float(item.quantity),
+            "unit": item.unit,
+            "expires_at": item.expires_at.isoformat(),
+        }
+        for item in items
+    ]

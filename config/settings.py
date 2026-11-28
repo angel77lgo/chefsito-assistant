@@ -72,6 +72,15 @@ CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = TIME_ZONE
 
+from celery.schedules import crontab  # noqa: E402
+
+CELERY_BEAT_SCHEDULE = {
+    "generate-scheduled-meal-suggestions": {
+        "task": "apps.pantry.tasks.generate_scheduled_meal_suggestions",
+        "schedule": crontab(),
+    },
+}
+
 # LLM Configuration
 LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "mock")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
