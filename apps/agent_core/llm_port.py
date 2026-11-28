@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 class IngredientSpec(BaseModel):
     name: str = Field(..., min_length=1)
     quantity: float = Field(..., gt=0)
-    unit: str = Field(..., pattern=r"^(g|ml|pcs)$")
+    unit: str = Field(..., pattern=r"^(g|kg|ml|l|pcs)$")
 
 
 class MealPlanSchema(BaseModel):
@@ -21,7 +21,7 @@ class ExtractedTicketItem(BaseModel):
     name: str = Field(..., min_length=1)
     category: str = Field(default="PANTRY", pattern=r"^(PRODUCE|DAIRY|MEAT|PANTRY)$")
     quantity: float = Field(..., gt=0)
-    unit: str = Field(default="pcs", pattern=r"^(g|ml|pcs)$")
+    unit: str = Field(default="pcs", pattern=r"^(g|kg|ml|l|pcs)$")
 
 
 class TicketExtractionSchema(BaseModel):
@@ -113,7 +113,9 @@ def _build_meal_plan_prompt(
 
 def _build_ticket_extraction_prompt(*, raw_text: str) -> str:
     return (
-        "Extrae los productos de abarrotes de este ticket de compra en artículos estructurados de despensa.\n"
+        "Extrae los productos de abarrotes de este ticket de compra o texto en artículos estructurados de despensa. "
+        "Extrae exactamente la cantidad numérica y su unidad según corresponda: "
+        "gramos (`g`), kilogramos (`kg`), mililitros (`ml`), litros (`l`) o piezas (`pcs`), sin hacer conversiones.\n"
         f"Ticket:\n{raw_text}"
     )
 

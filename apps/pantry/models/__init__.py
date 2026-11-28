@@ -15,7 +15,9 @@ class PantryCategory(models.TextChoices):
 
 class PantryUnit(models.TextChoices):
     G = "g", "Gramos"
+    KG = "kg", "Kilogramos"
     ML = "ml", "Mililitros"
+    L = "l", "Litros"
     PCS = "pcs", "Piezas"
 
 
