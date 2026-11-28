@@ -8,7 +8,7 @@ from apps.pantry.services.image_service import (
     InvalidImageError,
     process_image,
 )
-from apps.pantry.models import User, UserPreference
+from apps.pantry.models import User, UserImage, UserPreference
 
 
 class EmailAlreadyRegisteredError(Exception):
@@ -74,10 +74,13 @@ def authenticate_user(*, email: str, password: str) -> dict:
 
 def upload_user_image(*, user: User, data: bytes, content_type: str | None) -> dict:
     """
-    Delegates image validation and upload to image_service under the user's prefix.
+    Delegates image validation and upload to image_service under the user's prefix,
+    and records the resulting URL in UserImage.
     """
-    return process_image(
+    result = process_image(
         prefix=f"users/{user.id}",
         data=data,
         content_type=content_type,
     )
+    UserImage.objects.create(user=user, url=result["url"])
+    return result
