@@ -171,3 +171,24 @@ class MealSuggestion(models.Model):
 
     def __str__(self) -> str:
         return f"{self.title} [{self.status}]"
+
+
+class UserImage(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        db_column="user_id",
+        related_name="images",
+    )
+    url = models.URLField(max_length=1024)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "user_images"
+        indexes = [
+            models.Index(fields=["user", "-created_at"], name="idx_user_images_user_created"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.user_id}: {self.url}"

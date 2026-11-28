@@ -1,11 +1,15 @@
-from ninja import NinjaAPI, Schema
+from ninja import File, NinjaAPI, Schema, UploadedFile
 from ninja.errors import HttpError
 from pydantic import Field
+from apps.api.auth import JWTAuth
 from apps.pantry.services import (
     EmailAlreadyRegisteredError,
+    ImageTooLargeError,
     InvalidCredentialsError,
+    InvalidImageError,
     authenticate_user,
     register_user,
+    upload_user_image,
 )
 
 api = NinjaAPI(title="Chefsito Assistant API", version="1.0.0")
@@ -35,6 +39,13 @@ class TokenOut(Schema):
     refresh_token: str
     token_type: str
     user: UserOut
+
+
+class ImageUploadOut(Schema):
+    object_name: str
+    url: str
+    content_type: str
+    size: int
 
 
 @api.post("/users/register/", response={201: UserOut})
@@ -77,3 +88,19 @@ def login_user_endpoint(request, payload: UserLoginIn):
             "created_at": user.created_at.isoformat(),
         },
     }
+
+
+@api.post("/images/upload/", auth=JWTAuth(), response={201: ImageUploadOut})
+def upload_image_endpoint(request, file: UploadedFile = File(...)):
+    try:
+        result = upload_user_image(
+            user=request.auth,
+            data=file.read(),
+            content_type=file.content_type,
+        )
+    except InvalidImageError as exc:
+        raise HttpError(400, str(exc))
+    except ImageTooLargeError as exc:
+        raise HttpError(413, str(exc))
+
+    return 201, result
