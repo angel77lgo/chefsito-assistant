@@ -4,7 +4,7 @@ import pytest
 from django.test import RequestFactory
 from django.utils import timezone
 from ninja.errors import HttpError
-from apps.api.routers.pantry import get_pantry_endpoint
+from apps.api.routers.pantry import get_pantry_endpoint, list_pantry_items_endpoint
 from apps.pantry.models import PantryCategory, PantryItem, PantryUnit, User
 from apps.pantry.services.pantry_service import (
     InvalidPantryCategoryError,
@@ -164,4 +164,39 @@ def test_get_pantry_endpoint(user):
 
     with pytest.raises(HttpError) as exc_info:
         get_pantry_endpoint(request, category="UNKNOWN")
+    assert exc_info.value.status_code == 400
+
+
+@pytest.mark.django_db
+def test_list_pantry_items_endpoint(user):
+    now = timezone.now()
+    PantryItem.objects.create(
+        user=user,
+        name="Leche",
+        normalized_name="leche",
+        category=PantryCategory.DAIRY,
+        quantity=Decimal("1.00"),
+        unit=PantryUnit.L,
+        expires_at=now + timedelta(days=2),
+    )
+    PantryItem.objects.create(
+        user=user,
+        name="Manzana",
+        normalized_name="manzana",
+        category=PantryCategory.PRODUCE,
+        quantity=Decimal("4.00"),
+        unit=PantryUnit.PCS,
+        expires_at=now + timedelta(days=6),
+    )
+    request = RequestFactory().get("/api/v1/pantry/items/")
+    request.auth = user
+
+    items = list_pantry_items_endpoint(request)
+    assert [item["name"] for item in items] == ["Leche", "Manzana"]
+
+    dairy_items = list_pantry_items_endpoint(request, category=PantryCategory.DAIRY)
+    assert [item["name"] for item in dairy_items] == ["Leche"]
+
+    with pytest.raises(HttpError) as exc_info:
+        list_pantry_items_endpoint(request, category="UNKNOWN")
     assert exc_info.value.status_code == 400

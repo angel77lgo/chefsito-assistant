@@ -27,6 +27,42 @@ def _serialize_pantry_item(item: PantryItem, *, now: datetime) -> dict[str, Any]
     }
 
 
+def _query_user_pantry_items(
+    *,
+    user: User,
+    include_empty: bool = False,
+    category: str | None = None,
+) -> list[PantryItem]:
+    if category is not None and category not in PantryCategory.values:
+        raise InvalidPantryCategoryError(f"Invalid pantry category: '{category}'.")
+
+    queryset = PantryItem.objects.filter(user=user)
+    if not include_empty:
+        queryset = queryset.filter(quantity__gt=Decimal("0.00"))
+    if category is not None:
+        queryset = queryset.filter(category=category)
+
+    return list(queryset.order_by("expires_at", "name", "id"))
+
+
+def list_user_pantry_items(
+    *,
+    user: User,
+    include_empty: bool = False,
+    category: str | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Returns the user's pantry items as a flat list ordered by expiration date and name.
+    """
+    items = _query_user_pantry_items(
+        user=user,
+        include_empty=include_empty,
+        category=category,
+    )
+    now = timezone.now()
+    return [_serialize_pantry_item(item, now=now) for item in items]
+
+
 def get_user_pantry(
     *,
     user: User,
@@ -37,16 +73,11 @@ def get_user_pantry(
     Returns the user's pantry items structured by category, with stock/expiry
     indicators and summary counts.
     """
-    if category is not None and category not in PantryCategory.values:
-        raise InvalidPantryCategoryError(f"Invalid pantry category: '{category}'.")
-
-    queryset = PantryItem.objects.filter(user=user)
-    if not include_empty:
-        queryset = queryset.filter(quantity__gt=Decimal("0.00"))
-    if category is not None:
-        queryset = queryset.filter(category=category)
-
-    items = list(queryset.order_by("expires_at", "name", "id"))
+    items = _query_user_pantry_items(
+        user=user,
+        include_empty=include_empty,
+        category=category,
+    )
     now = timezone.now()
 
     target_categories = (

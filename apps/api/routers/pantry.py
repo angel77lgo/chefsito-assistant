@@ -1,11 +1,17 @@
 from ninja import Router
 from ninja.errors import HttpError
 from apps.api.auth import JWTAuth
-from apps.api.schemas.pantry import PantryItemOut, PantryTextIn, StructuredPantryOut
+from apps.api.schemas.pantry import (
+    PantryItemOut,
+    PantryTextIn,
+    StructuredPantryItemOut,
+    StructuredPantryOut,
+)
 from apps.pantry.services.pantry_service import (
     InvalidPantryCategoryError,
     add_pantry_items_from_text,
     get_user_pantry,
+    list_user_pantry_items,
 )
 
 router = Router(tags=["pantry"])
@@ -19,6 +25,22 @@ def get_pantry_endpoint(
 ):
     try:
         return get_user_pantry(
+            user=request.auth,
+            include_empty=include_empty,
+            category=category,
+        )
+    except InvalidPantryCategoryError as exc:
+        raise HttpError(400, str(exc))
+
+
+@router.get("/items/", auth=JWTAuth(), response=list[StructuredPantryItemOut])
+def list_pantry_items_endpoint(
+    request,
+    include_empty: bool = False,
+    category: str | None = None,
+):
+    try:
+        return list_user_pantry_items(
             user=request.auth,
             include_empty=include_empty,
             category=category,
