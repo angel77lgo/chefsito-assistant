@@ -275,3 +275,81 @@ def test_gemini_response_schemas_validate_with_genai():
 
     assert genai_transformers.t_schema(None, TicketExtractionSchema) is not None
     assert genai_transformers.t_schema(None, MealPlanSchema) is not None
+
+
+@pytest.mark.django_db
+def test_audit_pantry_stock_cron_task(user):
+    from datetime import timedelta
+    from django.conf import settings
+    from apps.agent_core.models import ChannelCommunication
+    from apps.pantry.tasks import audit_pantry_stock
+
+    schedule = settings.CELERY_BEAT_SCHEDULE["audit-pantry-stock-every-3-days"]
+    assert schedule["task"] == "apps.pantry.tasks.audit_pantry_stock"
+    assert schedule["schedule"] == timedelta(days=3)
+
+    now = timezone.now()
+    PantryItem.objects.create(
+        user=user,
+        name="Leche",
+        normalized_name="leche",
+        category=PantryCategory.DAIRY,
+        quantity=Decimal("1.00"),
+        unit=PantryUnit.L,
+        expires_at=now + timedelta(days=3),
+        low_stock_threshold=Decimal("1.00"),
+    )
+    PantryItem.objects.create(
+        user=user,
+        name="Jitomate",
+        normalized_name="jitomate",
+        category=PantryCategory.PRODUCE,
+        quantity=Decimal("4.00"),
+        unit=PantryUnit.PCS,
+        expires_at=now - timedelta(days=1),
+        low_stock_threshold=Decimal("1.00"),
+    )
+
+    notified = audit_pantry_stock()
+    assert notified == 1
+
+    comm = ChannelCommunication.objects.get(user=user)
+    assert comm.metadata["kind"] == "pantry_audit"
+    assert comm.metadata["low_stock_count"] == 1
+    assert comm.metadata["expired_count"] == 1
+
+
+@pytest.mark.django_db
+def test_add_pantry_items_from_text_updates_existing_item(user, monkeypatch):
+    from apps.agent_core.llm_port import ExtractedTicketItem, TicketExtractionSchema
+    from apps.pantry.services.pantry_service import add_pantry_items_from_text
+
+    PantryItem.objects.create(
+        user=user,
+        name="Jitomates",
+        normalized_name="jitomates",
+        category=PantryCategory.PRODUCE,
+        quantity=Decimal("3.00"),
+        unit=PantryUnit.PCS,
+        expires_at=timezone.now() + timedelta(days=1),
+    )
+
+    class _FakePort:
+        def extract_ticket_items(self, *, raw_text: str) -> TicketExtractionSchema:
+            return TicketExtractionSchema(
+                items=[
+                    ExtractedTicketItem(
+                        name="Jitomates",
+                        category="PRODUCE",
+                        quantity=2,
+                        unit="pcs",
+                    )
+                ]
+            )
+
+    monkeypatch.setattr("apps.pantry.services.pantry_service.get_llm_port", lambda: _FakePort())
+
+    items = add_pantry_items_from_text(user=user, text="2 jitomates")
+    assert len(items) == 1
+    assert items[0].quantity == Decimal("5.00")
+    assert PantryItem.objects.filter(user=user, normalized_name="jitomates", unit="pcs").count() == 1

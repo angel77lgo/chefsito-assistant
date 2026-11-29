@@ -72,12 +72,17 @@ CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = TIME_ZONE
 
+from datetime import timedelta  # noqa: E402
 from celery.schedules import crontab  # noqa: E402
 
 CELERY_BEAT_SCHEDULE = {
     "generate-scheduled-meal-suggestions": {
         "task": "apps.pantry.tasks.generate_scheduled_meal_suggestions",
         "schedule": crontab(),
+    },
+    "audit-pantry-stock-every-3-days": {
+        "task": "apps.pantry.tasks.audit_pantry_stock",
+        "schedule": timedelta(days=3),
     },
 }
 

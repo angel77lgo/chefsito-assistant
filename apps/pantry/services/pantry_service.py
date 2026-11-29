@@ -119,22 +119,42 @@ def get_user_pantry(
 @transaction.atomic
 def add_pantry_items_from_text(*, user: User, text: str) -> list[PantryItem]:
     """
-    Parses free-form pantry text using the configured LLM and stores the extracted items.
+    Parses free-form pantry text using the configured LLM and creates or updates
+    (increments quantity) the extracted items in the user's pantry.
     """
     extracted = get_llm_port().extract_ticket_items(raw_text=text)
     default_expiry = timezone.now() + timedelta(days=7)
 
-    created_items: list[PantryItem] = []
+    saved_items: list[PantryItem] = []
     for item in extracted.items:
-        pantry_item = PantryItem.objects.create(
-            user=user,
-            name=item.name.strip()[:120],
-            normalized_name=item.name.strip().lower()[:120],
-            category=item.category,
-            quantity=Decimal(str(item.quantity)),
-            unit=item.unit,
-            expires_at=default_expiry,
-        )
-        created_items.append(pantry_item)
+        name = item.name.strip()[:120]
+        normalized_name = " ".join(name.lower().split())[:120]
+        added_qty = Decimal(str(item.quantity))
 
-    return created_items
+        existing = (
+            PantryItem.objects.select_for_update()
+            .filter(user=user, normalized_name=normalized_name, unit=item.unit)
+            .first()
+        )
+        if existing is not None:
+            existing.quantity += added_qty
+            existing.name = name
+            existing.category = item.category
+            existing.expires_at = default_expiry
+            existing.save(
+                update_fields=["quantity", "name", "category", "expires_at", "updated_at"]
+            )
+            saved_items.append(existing)
+        else:
+            pantry_item = PantryItem.objects.create(
+                user=user,
+                name=name,
+                normalized_name=normalized_name,
+                category=item.category,
+                quantity=added_qty,
+                unit=item.unit,
+                expires_at=default_expiry,
+            )
+            saved_items.append(pantry_item)
+
+    return saved_items
