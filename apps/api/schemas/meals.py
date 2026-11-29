@@ -22,10 +22,12 @@ class MealIngredientOut(Schema):
 
 class MealSuggestionOut(Schema):
     id: str
+    run_id: str
     meal_type: str
     title: str
     ingredients: list[MealIngredientOut]
     instructions: list[str]
     prep_time_minutes: int
     status: str
+    cooked_at: str | None = None
     created_at: str

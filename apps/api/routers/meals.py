@@ -1,15 +1,43 @@
 from ninja import Router
 from ninja.errors import HttpError
 from apps.api.auth import JWTAuth
-from apps.api.schemas.meals import ManualMealIn, ManualMealQueuedOut
+from apps.api.schemas.meals import ManualMealIn, ManualMealQueuedOut, MealSuggestionOut
 from apps.pantry.services.meal_service import (
     EmptyPantryError,
+    InvalidMealStatusError,
     InvalidMealTypeError,
     MissingRequestedIngredientsError,
     enqueue_manual_meal,
+    list_user_meal_history,
+)
+from apps.pantry.services.stock_service import (
+    InvalidIngredientsPayloadError,
+    MealAlreadyCookedError,
+    MealNotFoundError,
+    deduct_ingredients_for_recipe,
 )
 
 router = Router(tags=["meals"])
+
+
+@router.get("/", auth=JWTAuth(), response=list[MealSuggestionOut])
+def list_meal_history_endpoint(
+    request,
+    meal_type: str | None = None,
+    status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+):
+    try:
+        return list_user_meal_history(
+            user=request.auth,
+            meal_type=meal_type,
+            status=status,
+            limit=limit,
+            offset=offset,
+        )
+    except (InvalidMealTypeError, InvalidMealStatusError) as exc:
+        raise HttpError(400, str(exc))
 
 
 @router.post("/manual/", auth=JWTAuth(), response={202: ManualMealQueuedOut})
@@ -29,3 +57,16 @@ def create_manual_meal_endpoint(request, payload: ManualMealIn):
         "meal_type": run.trigger_context["meal_type"],
         "created_at": run.created_at.isoformat(),
     }
+
+
+@router.post("/{meal_id}/confirm-cooked/", auth=JWTAuth())
+def confirm_dish_cooked_endpoint(request, meal_id: str):
+    try:
+        return deduct_ingredients_for_recipe(
+            user=request.auth,
+            recipe_id=meal_id,
+        )
+    except MealNotFoundError as exc:
+        raise HttpError(404, str(exc))
+    except (MealAlreadyCookedError, InvalidIngredientsPayloadError) as exc:
+        raise HttpError(400, str(exc))

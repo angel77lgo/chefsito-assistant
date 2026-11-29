@@ -186,3 +186,67 @@ def test_manual_meal_completion_creates_reusable_notification(user):
     assert notification.related_run_id == suggestion.run_id
     assert notification.metadata["source"] == "manual"
     assert notification.metadata["meal_type"] == MealType.BREAKFAST
+
+
+@pytest.mark.django_db
+def test_list_meal_history_and_endpoint(user):
+    from apps.agent_core.models import AgentRun, AgentRunType
+    from apps.api.routers.meals import list_meal_history_endpoint
+    from apps.pantry.models import MealSuggestion
+
+    other_user = User.objects.create(
+        email="othermeal@example.com",
+        name="Other",
+        password="hashed-password",
+    )
+    run = AgentRun.objects.create(user=user, run_type=AgentRunType.MEAL_PLAN)
+    other_run = AgentRun.objects.create(user=other_user, run_type=AgentRunType.MEAL_PLAN)
+
+    first = MealSuggestion.objects.create(
+        user=user,
+        run=run,
+        meal_type=MealType.BREAKFAST,
+        title="Huevos revueltos",
+        ingredients=[{"name": "Huevo", "quantity": 2, "unit": "pcs"}],
+        instructions=["Batir y cocinar."],
+        prep_time_minutes=10,
+        status=MealStatus.COOKED,
+    )
+    second = MealSuggestion.objects.create(
+        user=user,
+        run=run,
+        meal_type=MealType.DINNER,
+        title="Ensalada rápida",
+        ingredients=[{"name": "Jitomate", "quantity": 2, "unit": "pcs"}],
+        instructions=["Picar y servir."],
+        prep_time_minutes=5,
+        status=MealStatus.SUGGESTED,
+    )
+    MealSuggestion.objects.create(
+        user=other_user,
+        run=other_run,
+        meal_type=MealType.LUNCH,
+        title="Receta ajena",
+        ingredients=[{"name": "Arroz", "quantity": 100, "unit": "g"}],
+        instructions=["Hervir."],
+        prep_time_minutes=20,
+    )
+
+    request = RequestFactory().get("/api/v1/meals/")
+    request.auth = user
+
+    all_items = list_meal_history_endpoint(request)
+    assert [item["id"] for item in all_items] == [str(second.id), str(first.id)]
+
+    dinner_items = list_meal_history_endpoint(request, meal_type="cena")
+    assert [item["id"] for item in dinner_items] == [str(second.id)]
+
+    cooked_items = list_meal_history_endpoint(request, status="cooked")
+    assert [item["id"] for item in cooked_items] == [str(first.id)]
+
+    paged = list_meal_history_endpoint(request, limit=1, offset=1)
+    assert [item["id"] for item in paged] == [str(first.id)]
+
+    with pytest.raises(HttpError) as exc_info:
+        list_meal_history_endpoint(request, status="UNKNOWN")
+    assert exc_info.value.status_code == 400

@@ -1,10 +1,10 @@
 from decimal import Decimal
-from typing import Optional
+from typing import Any, Optional
 from apps.agent_core.llm_port import LLMPort
 from apps.agent_core.meal_agent import execute_meal_plan_run
 from apps.agent_core.models import AgentRun, AgentRunType, AgentState
 from apps.agent_core.tasks import plan_meal_task
-from apps.pantry.models import MealSuggestion, MealType, PantryItem, User
+from apps.pantry.models import MealStatus, MealSuggestion, MealType, PantryItem, User
 
 _MEAL_TYPE_ALIASES: dict[str, MealType] = {
     "breakfast": MealType.BREAKFAST,
@@ -19,6 +19,10 @@ _MEAL_TYPE_ALIASES: dict[str, MealType] = {
 
 class InvalidMealTypeError(ValueError):
     """Raised when meal_type is not a supported meal type."""
+
+
+class InvalidMealStatusError(ValueError):
+    """Raised when status is not a supported MealStatus."""
 
 
 class EmptyPantryError(ValueError):
@@ -125,3 +129,49 @@ def create_manual_meal(
         raise MealGenerationError(detail)
 
     return MealSuggestion.objects.get(id=completed_run.final_output["suggestion_id"])
+
+
+def list_user_meal_history(
+    *,
+    user: User,
+    meal_type: Optional[str] = None,
+    status: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    """
+    Returns the user's generated MealSuggestion history ordered from newest to oldest,
+    with optional meal_type and status filters and pagination.
+    """
+    queryset = MealSuggestion.objects.filter(user=user)
+
+    if meal_type is not None:
+        queryset = queryset.filter(meal_type=_normalize_meal_type(meal_type).value)
+
+    if status is not None:
+        normalized_status = status.strip().upper()
+        if normalized_status not in MealStatus.values:
+            raise InvalidMealStatusError(
+                f"Invalid status '{status}'. Expected one of: {', '.join(MealStatus.values)}."
+            )
+        queryset = queryset.filter(status=normalized_status)
+
+    safe_offset = max(0, offset)
+    safe_limit = max(1, min(limit, 100))
+    suggestions = queryset.order_by("-created_at", "-id")[safe_offset : safe_offset + safe_limit]
+
+    return [
+        {
+            "id": str(s.id),
+            "run_id": str(s.run_id),
+            "meal_type": s.meal_type,
+            "title": s.title,
+            "ingredients": s.ingredients,
+            "instructions": s.instructions,
+            "prep_time_minutes": s.prep_time_minutes,
+            "status": s.status,
+            "cooked_at": s.cooked_at.isoformat() if s.cooked_at else None,
+            "created_at": s.created_at.isoformat(),
+        }
+        for s in suggestions
+    ]
