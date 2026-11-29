@@ -200,3 +200,78 @@ def test_list_pantry_items_endpoint(user):
     with pytest.raises(HttpError) as exc_info:
         list_pantry_items_endpoint(request, category="UNKNOWN")
     assert exc_info.value.status_code == 400
+
+
+def test_ticket_extraction_prompt_includes_categories():
+    from apps.agent_core.llm_port import (
+        ExtractedTicketItem,
+        _build_ticket_extraction_prompt,
+    )
+
+    prompt = _build_ticket_extraction_prompt(raw_text="12 huevos, 3 litros de leche")
+    for category in PantryCategory.values:
+        assert category in prompt
+
+    item = ExtractedTicketItem(name="Leche", category="DAIRY", quantity=3, unit="l")
+    assert item.category == "DAIRY"
+
+
+def test_llm_logging_success_and_failure(caplog):
+    import logging
+    from apps.agent_core.llm_port import (
+        DeterministicMockLLMPort,
+        _execute_with_logging,
+    )
+
+    with caplog.at_level(logging.INFO, logger="apps.agent_core.llm_port"):
+        DeterministicMockLLMPort().extract_ticket_items(raw_text="2 manzanas")
+
+    assert "LLM request started | provider=mock" in caplog.text
+    assert "LLM request succeeded | provider=mock" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="apps.agent_core.llm_port"):
+        with pytest.raises(RuntimeError, match="boom"):
+            _execute_with_logging(
+                provider="gemini",
+                model="gemini-2.5-flash",
+                operation="extract_ticket_items",
+                fn=lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+            )
+
+    assert "LLM request failed | provider=gemini model=gemini-2.5-flash operation=extract_ticket_items" in caplog.text
+    assert "error=boom" in caplog.text
+
+
+def test_get_llm_port_uses_unified_llm_api_key(monkeypatch):
+    from apps.agent_core.llm_port import (
+        GeminiLLMPort,
+        OpenAICompatibleLLMPort,
+        get_llm_port,
+    )
+
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_MODEL", "gemini-2.5-pro")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    gemini_port = get_llm_port()
+    assert isinstance(gemini_port, GeminiLLMPort)
+    assert gemini_port.model == "gemini-2.5-pro"
+    assert gemini_port.client._api_client._http_options.api_version == "v1beta"
+
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_MODEL", "gpt-4o")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    openai_port = get_llm_port()
+    assert isinstance(openai_port, OpenAICompatibleLLMPort)
+    assert openai_port.model == "gpt-4o"
+
+
+def test_gemini_response_schemas_validate_with_genai():
+    from google.genai import _transformers as genai_transformers
+    from apps.agent_core.llm_port import MealPlanSchema, TicketExtractionSchema
+
+    assert genai_transformers.t_schema(None, TicketExtractionSchema) is not None
+    assert genai_transformers.t_schema(None, MealPlanSchema) is not None

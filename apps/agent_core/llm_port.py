@@ -1,27 +1,74 @@
 from abc import ABC, abstractmethod
+import logging
 import os
-from typing import Any, Optional
+import time
+from typing import Any, Callable, Literal, Optional, TypeVar
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
+T = TypeVar("T")
+
+
+def _execute_with_logging(
+    *,
+    provider: str,
+    model: str,
+    operation: str,
+    fn: Callable[[], T],
+) -> T:
+    start = time.perf_counter()
+    logger.info(
+        "LLM request started | provider=%s model=%s operation=%s",
+        provider,
+        model,
+        operation,
+    )
+    try:
+        result = fn()
+    except Exception as exc:
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        logger.exception(
+            "LLM request failed | provider=%s model=%s operation=%s duration_ms=%.1f error=%s",
+            provider,
+            model,
+            operation,
+            elapsed_ms,
+            exc,
+        )
+        raise
+
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    logger.info(
+        "LLM request succeeded | provider=%s model=%s operation=%s duration_ms=%.1f",
+        provider,
+        model,
+        operation,
+        elapsed_ms,
+    )
+    return result
 
 
 class IngredientSpec(BaseModel):
     name: str = Field(..., min_length=1)
-    quantity: float = Field(..., gt=0)
-    unit: str = Field(..., pattern=r"^(g|kg|ml|l|pcs)$")
+    quantity: float = Field(..., ge=0.01)
+    unit: Literal["g", "kg", "ml", "l", "pcs"]
 
 
 class MealPlanSchema(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     ingredients: list[IngredientSpec] = Field(..., min_length=1)
     instructions: list[str] = Field(..., min_length=1)
-    prep_time_minutes: int = Field(default=20, gt=0)
+    prep_time_minutes: int = Field(default=20, ge=1)
 
 
 class ExtractedTicketItem(BaseModel):
     name: str = Field(..., min_length=1)
-    category: str = Field(default="PANTRY", pattern=r"^(PRODUCE|DAIRY|MEAT|PANTRY)$")
-    quantity: float = Field(..., gt=0)
-    unit: str = Field(default="pcs", pattern=r"^(g|kg|ml|l|pcs)$")
+    category: Literal["PRODUCE", "DAIRY", "MEAT", "PANTRY"] = Field(
+        default="PANTRY",
+        description="Categoría de despensa: PRODUCE, DAIRY, MEAT o PANTRY.",
+    )
+    quantity: float = Field(..., ge=0.01)
+    unit: Literal["g", "kg", "ml", "l", "pcs"] = Field(default="pcs")
 
 
 class TicketExtractionSchema(BaseModel):
@@ -90,7 +137,12 @@ class DeterministicMockLLMPort(LLMPort):
         )
 
     def extract_ticket_items(self, *, raw_text: str) -> TicketExtractionSchema:
-        return TicketExtractionSchema(items=[])
+        return _execute_with_logging(
+            provider="mock",
+            model="deterministic",
+            operation="extract_ticket_items",
+            fn=lambda: TicketExtractionSchema(items=[]),
+        )
 
 
 def _build_meal_plan_prompt(
@@ -114,6 +166,11 @@ def _build_meal_plan_prompt(
 def _build_ticket_extraction_prompt(*, raw_text: str) -> str:
     return (
         "Extrae los productos de abarrotes de este ticket de compra o texto en artículos estructurados de despensa. "
+        "Asigna a cada producto su `category` exacta según estas reglas:\n"
+        "- `PRODUCE`: Frutas, verduras, hierbas frescas y huevo (ej. jitomate, cebolla, naranja, huevo).\n"
+        "- `DAIRY`: Lácteos y refrigerados (ej. leche, queso, yogurt, crema, mantequilla).\n"
+        "- `MEAT`: Carnes, aves, pescados, mariscos, embutidos y proteínas frescas (ej. pollo, res, jamón de pavo).\n"
+        "- `PANTRY`: Abarrotes, secos, harinas, granos, enlatados, condimentos y otros no perecederos (ej. harina para hotcakes, arroz, aceite).\n"
         "Usa unidades `g`, `kg`, `ml`, `l` o `pcs`. "
         "Interpreta medidas comunes en México: "
         "`1/4` o `un cuarto` = 250 `g` (o 250 `ml` en líquidos), "
@@ -131,8 +188,12 @@ class GeminiLLMPort(LLMPort):
 
     def __init__(self, api_key: str, model: str = "gemini-2.5-flash"):
         from google import genai
+        from google.genai import types
 
-        self.client = genai.Client(api_key=api_key)
+        self.client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(api_version="v1beta"),
+        )
         self.model = model
 
     def generate_meal_plan(
@@ -148,27 +209,44 @@ class GeminiLLMPort(LLMPort):
             feedback_errors=feedback_errors,
         )
 
-        response = self.client.models.generate_content(
+        def _call() -> MealPlanSchema:
+            response = self.client.models.generate_content(
+                model=self.model,
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json",
+                    "response_schema": MealPlanSchema,
+                },
+            )
+            return MealPlanSchema.model_validate_json(response.text)
+
+        return _execute_with_logging(
+            provider="gemini",
             model=self.model,
-            contents=prompt,
-            config={
-                "response_mime_type": "application/json",
-                "response_schema": MealPlanSchema,
-            },
+            operation="generate_meal_plan",
+            fn=_call,
         )
-        return MealPlanSchema.model_validate_json(response.text)
 
     def extract_ticket_items(self, *, raw_text: str) -> TicketExtractionSchema:
         prompt = _build_ticket_extraction_prompt(raw_text=raw_text)
-        response = self.client.models.generate_content(
+
+        def _call() -> TicketExtractionSchema:
+            response = self.client.models.generate_content(
+                model=self.model,
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json",
+                    "response_schema": TicketExtractionSchema,
+                },
+            )
+            return TicketExtractionSchema.model_validate_json(response.text)
+
+        return _execute_with_logging(
+            provider="gemini",
             model=self.model,
-            contents=prompt,
-            config={
-                "response_mime_type": "application/json",
-                "response_schema": TicketExtractionSchema,
-            },
+            operation="extract_ticket_items",
+            fn=_call,
         )
-        return TicketExtractionSchema.model_validate_json(response.text)
 
 
 class OpenAICompatibleLLMPort(LLMPort):
@@ -193,39 +271,65 @@ class OpenAICompatibleLLMPort(LLMPort):
             feedback_errors=feedback_errors,
         )
 
-        completion = self.client.beta.chat.completions.parse(
+        def _call() -> MealPlanSchema:
+            completion = self.client.beta.chat.completions.parse(
+                model=self.model,
+                messages=[{"role": "user", "content": prompt}],
+                response_format=MealPlanSchema,
+            )
+            return completion.choices[0].message.parsed
+
+        return _execute_with_logging(
+            provider="openai",
             model=self.model,
-            messages=[{"role": "user", "content": prompt}],
-            response_format=MealPlanSchema,
+            operation="generate_meal_plan",
+            fn=_call,
         )
-        return completion.choices[0].message.parsed
 
     def extract_ticket_items(self, *, raw_text: str) -> TicketExtractionSchema:
         prompt = _build_ticket_extraction_prompt(raw_text=raw_text)
-        completion = self.client.beta.chat.completions.parse(
+
+        def _call() -> TicketExtractionSchema:
+            completion = self.client.beta.chat.completions.parse(
+                model=self.model,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": prompt,
+                    }
+                ],
+                response_format=TicketExtractionSchema,
+            )
+            return completion.choices[0].message.parsed
+
+        return _execute_with_logging(
+            provider="openai",
             model=self.model,
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt,
-                }
-            ],
-            response_format=TicketExtractionSchema,
+            operation="extract_ticket_items",
+            fn=_call,
         )
-        return completion.choices[0].message.parsed
 
 
 def get_llm_port() -> LLMPort:
     """Factory that resolves the configured AI provider from environment variables."""
     provider = os.environ.get("LLM_PROVIDER", "mock").lower()
+    shared_api_key = os.environ.get("LLM_API_KEY", "").strip()
+
     if provider == "gemini":
-        api_key = os.environ.get("GEMINI_API_KEY", "")
+        api_key = shared_api_key or os.environ.get("GEMINI_API_KEY", "").strip()
+        model = os.environ.get("LLM_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
         if api_key:
-            return GeminiLLMPort(api_key=api_key)
+            return GeminiLLMPort(api_key=api_key, model=model)
+        logger.warning(
+            "LLM_PROVIDER=gemini configured without LLM_API_KEY/GEMINI_API_KEY; falling back to mock."
+        )
     elif provider == "openai":
-        api_key = os.environ.get("OPENAI_API_KEY", "")
-        base_url = os.environ.get("OPENAI_BASE_URL")
-        model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+        api_key = shared_api_key or os.environ.get("OPENAI_API_KEY", "").strip()
+        base_url = os.environ.get("LLM_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
+        model = os.environ.get("LLM_MODEL") or os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
         if api_key:
             return OpenAICompatibleLLMPort(api_key=api_key, base_url=base_url, model=model)
+        logger.warning(
+            "LLM_PROVIDER=openai configured without LLM_API_KEY/OPENAI_API_KEY; falling back to mock."
+        )
     return DeterministicMockLLMPort()
