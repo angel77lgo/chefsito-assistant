@@ -1,20 +1,27 @@
 from typing import Any, Optional
 from apps.agent_core.llm_port import LLMPort, get_llm_port
-from apps.agent_core.models import (
-    AgentRun,
-    AgentState,
-    ChannelCommunication,
-    CommunicationChannel,
-    CommunicationDirection,
-    DeliveryStatus,
-)
+from apps.agent_core.models import AgentRun, AgentState
+from apps.agent_core.notifications import notify_user
 from apps.agent_core.state_machine import transition_run
 from apps.agent_core.validators import validate_meal_plan
 from apps.pantry.models import MealStatus, MealSuggestion, MealType, PantryItem
 
 
-def _build_pantry_snapshot(user_id: str) -> list[dict[str, Any]]:
-    items = PantryItem.objects.filter(user_id=user_id, quantity__gt=0).order_by("expires_at", "id")
+def _build_pantry_snapshot(
+    user_id: str,
+    ingredient_names: Optional[list[str]] = None,
+) -> list[dict[str, Any]]:
+    queryset = PantryItem.objects.filter(user_id=user_id, quantity__gt=0)
+    if ingredient_names:
+        normalized = [
+            " ".join(name.strip().lower().split())
+            for name in ingredient_names
+            if name.strip()
+        ]
+        if normalized:
+            queryset = queryset.filter(normalized_name__in=normalized)
+
+    items = queryset.order_by("expires_at", "id")
     return [
         {
             "name": item.name,
@@ -24,25 +31,6 @@ def _build_pantry_snapshot(user_id: str) -> list[dict[str, Any]]:
         }
         for item in items
     ]
-
-
-def _notify_user(
-    *,
-    run: AgentRun,
-    content: str,
-    related_meal: Optional[MealSuggestion] = None,
-    metadata: Optional[dict[str, Any]] = None,
-) -> ChannelCommunication:
-    return ChannelCommunication.objects.create(
-        user_id=run.user_id,
-        channel=CommunicationChannel.WEB_PANEL,
-        direction=CommunicationDirection.OUTBOUND_PROACTIVE,
-        delivery_status=DeliveryStatus.DELIVERED,
-        content=content,
-        related_run=run,
-        related_meal=related_meal,
-        metadata=metadata or {},
-    )
 
 
 def execute_meal_plan_run(*, run_id: str, llm_port: Optional[LLMPort] = None) -> AgentRun:
@@ -56,7 +44,10 @@ def execute_meal_plan_run(*, run_id: str, llm_port: Optional[LLMPort] = None) ->
 
     try:
         transition_run(run, AgentState.PERCEIVING, reasoning_summary="Reading user pantry.")
-        pantry_snapshot = _build_pantry_snapshot(str(run.user_id))
+        pantry_snapshot = _build_pantry_snapshot(
+            str(run.user_id),
+            ingredient_names=run.trigger_context.get("ingredient_names"),
+        )
 
         if not pantry_snapshot:
             run.final_output = {"reason": "Pantry is empty."}
@@ -66,8 +57,9 @@ def execute_meal_plan_run(*, run_id: str, llm_port: Optional[LLMPort] = None) ->
                 AgentState.NEEDS_GROCERIES,
                 reasoning_summary="Pantry is empty; cannot plan a meal.",
             )
-            _notify_user(
-                run=run,
+            notify_user(
+                user_id=run.user_id,
+                related_run=run,
                 content="Tu despensa está vacía. Agrega ingredientes para sugerirte una comida.",
             )
             return run
@@ -81,6 +73,7 @@ def execute_meal_plan_run(*, run_id: str, llm_port: Optional[LLMPort] = None) ->
 
             plan = port.generate_meal_plan(
                 pantry_snapshot=pantry_snapshot,
+                preferences={"meal_type": meal_type},
                 feedback_errors=feedback_errors,
             )
             ingredients_dicts = [ing.model_dump() for ing in plan.ingredients]
@@ -120,10 +113,16 @@ def execute_meal_plan_run(*, run_id: str, llm_port: Optional[LLMPort] = None) ->
                     reasoning_summary="Meal plan verified and committed.",
                     metadata={"suggestion_id": str(suggestion.id)},
                 )
-                _notify_user(
-                    run=run,
+                notify_user(
+                    user_id=run.user_id,
+                    related_run=run,
                     related_meal=suggestion,
                     content=f"Sugerencia lista: {suggestion.title} ({suggestion.prep_time_minutes} min).",
+                    metadata={
+                        "suggestion_id": str(suggestion.id),
+                        "meal_type": meal_type,
+                        "source": run.trigger_context.get("source", "auto"),
+                    },
                 )
                 return run
 
@@ -152,8 +151,9 @@ def execute_meal_plan_run(*, run_id: str, llm_port: Optional[LLMPort] = None) ->
                     reasoning_summary="Max attempts reached without valid plan.",
                     metadata=run.final_output,
                 )
-                _notify_user(
-                    run=run,
+                notify_user(
+                    user_id=run.user_id,
+                    related_run=run,
                     content="No hay stock suficiente para armar una receta válida. Revisa los faltantes.",
                     metadata=run.final_output,
                 )
@@ -168,8 +168,9 @@ def execute_meal_plan_run(*, run_id: str, llm_port: Optional[LLMPort] = None) ->
             AgentState.FAILED,
         ):
             transition_run(run, AgentState.FAILED, reasoning_summary=f"Unhandled error: {exc}")
-        _notify_user(
-            run=run,
+        notify_user(
+            user_id=run.user_id,
+            related_run=run,
             content=f"Ocurrió un error al planear tu comida: {exc}",
         )
         raise
