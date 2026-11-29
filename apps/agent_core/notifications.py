@@ -8,7 +8,8 @@ from apps.agent_core.models import (
     CommunicationDirection,
     DeliveryStatus,
 )
-from apps.pantry.models import MealSuggestion
+from apps.agent_core.telegram import send_telegram_message
+from apps.pantry.models import MealSuggestion, User
 
 logger = logging.getLogger(__name__)
 
@@ -26,16 +27,44 @@ def notify_user(
 ) -> ChannelCommunication:
     """
     Creates and logs a reusable user notification via ChannelCommunication.
+    When channel is TELEGRAM and direction is OUTBOUND_PROACTIVE, dispatches
+    the message via the Telegram Bot API.
     """
+    resolved_metadata = dict(metadata or {})
+    resolved_status = delivery_status
+
+    if (
+        channel == CommunicationChannel.TELEGRAM
+        and direction == CommunicationDirection.OUTBOUND_PROACTIVE
+    ):
+        try:
+            chat_id = resolved_metadata.get("chat_id") or (
+                User.objects.filter(id=user_id)
+                .values_list("telegram_chat_id", flat=True)
+                .first()
+            )
+            tg_result = send_telegram_message(
+                content,
+                chat_id=chat_id,
+                parse_mode=resolved_metadata.get("parse_mode"),
+            )
+            resolved_status = DeliveryStatus.DELIVERED
+            if "message_id" in tg_result:
+                resolved_metadata["telegram_message_id"] = tg_result["message_id"]
+        except Exception as exc:
+            logger.exception("Failed to send Telegram notification for user_id=%s", user_id)
+            resolved_status = DeliveryStatus.FAILED
+            resolved_metadata["telegram_error"] = str(exc)
+
     communication = ChannelCommunication.objects.create(
         user_id=user_id,
         channel=channel,
         direction=direction,
-        delivery_status=delivery_status,
+        delivery_status=resolved_status,
         content=content,
         related_run=related_run,
         related_meal=related_meal,
-        metadata=metadata or {},
+        metadata=resolved_metadata,
     )
     logger.info(
         "User notification created | id=%s user_id=%s channel=%s run_id=%s meal_id=%s",

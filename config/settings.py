@@ -92,6 +92,10 @@ LLM_API_KEY = os.environ.get("LLM_API_KEY", "")
 LLM_MODEL = os.environ.get("LLM_MODEL", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
+# Telegram Configuration
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,

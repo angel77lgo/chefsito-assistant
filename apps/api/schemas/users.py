@@ -1,3 +1,4 @@
+from typing import Optional
 from ninja import Schema
 from pydantic import Field
 
@@ -18,6 +19,7 @@ class UserOut(Schema):
     email: str
     name: str
     is_active: bool
+    telegram_chat_id: str = ""
     created_at: str
 
 
@@ -26,3 +28,15 @@ class TokenOut(Schema):
     refresh_token: str
     token_type: str
     user: UserOut
+
+
+class TelegramTestIn(Schema):
+    chat_id: Optional[str] = None
+    message: Optional[str] = None
+
+
+class TelegramTestOut(Schema):
+    status: str
+    communication_id: str
+    telegram_message_id: Optional[int] = None
+    error: Optional[str] = None

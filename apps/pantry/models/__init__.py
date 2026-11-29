@@ -48,6 +48,7 @@ class User(models.Model):
     name = models.CharField(max_length=120)
     password = models.CharField(max_length=128)
     is_active = models.BooleanField(default=True)
+    telegram_chat_id = models.CharField(max_length=64, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

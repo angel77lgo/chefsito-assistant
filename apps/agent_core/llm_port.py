@@ -96,6 +96,10 @@ class LLMPort(ABC):
     ) -> TicketExtractionSchema:
         """Normalizes raw OCR ticket text into structured pantry items."""
 
+    @abstractmethod
+    def chat(self, *, prompt: str, system_prompt: str = "") -> str:
+        """Generates a conversational text reply."""
+
 
 class DeterministicMockLLMPort(LLMPort):
     """Zero-cost deterministic mock for tests and offline evaluation."""
@@ -143,6 +147,12 @@ class DeterministicMockLLMPort(LLMPort):
             operation="extract_ticket_items",
             fn=lambda: TicketExtractionSchema(items=[]),
         )
+
+    def chat(self, *, prompt: str, system_prompt: str = "") -> str:
+        lower = prompt.lower().strip()
+        if any(greet in lower for greet in ("hola", "buenos", "buenas", "hey", "hi")):
+            return "¡Hola! Soy Chefsito, tu asistente de cocina. Pregúntame qué hay en tu despensa o qué puedes cocinar hoy."
+        return f"Recibido: {prompt}. Puedo ayudarte con tu despensa o sugerirte qué cocinar."
 
 
 def _build_meal_plan_prompt(
@@ -249,6 +259,22 @@ class GeminiLLMPort(LLMPort):
             fn=_call,
         )
 
+    def chat(self, *, prompt: str, system_prompt: str = "") -> str:
+        def _call() -> str:
+            full_prompt = f"{system_prompt}\n\nUsuario: {prompt}".strip() if system_prompt else prompt
+            response = self.client.models.generate_content(
+                model=self.model,
+                contents=full_prompt,
+            )
+            return (response.text or "").strip()
+
+        return _execute_with_logging(
+            provider="gemini",
+            model=self.model,
+            operation="chat",
+            fn=_call,
+        )
+
 
 class OpenAICompatibleLLMPort(LLMPort):
     """Adapter for OpenAI, Ollama, Groq, vLLM, or any OpenAI-compatible endpoint."""
@@ -307,6 +333,25 @@ class OpenAICompatibleLLMPort(LLMPort):
             provider="openai",
             model=self.model,
             operation="extract_ticket_items",
+            fn=_call,
+        )
+
+    def chat(self, *, prompt: str, system_prompt: str = "") -> str:
+        def _call() -> str:
+            messages = []
+            if system_prompt:
+                messages.append({"role": "system", "content": system_prompt})
+            messages.append({"role": "user", "content": prompt})
+            completion = self.client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+            )
+            return (completion.choices[0].message.content or "").strip()
+
+        return _execute_with_logging(
+            provider="openai",
+            model=self.model,
+            operation="chat",
             fn=_call,
         )
 
