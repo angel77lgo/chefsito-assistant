@@ -1,9 +1,12 @@
+import time
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from django.db import transaction
 from django.utils import timezone
 from apps.agent_core.llm_port import get_llm_port
+from apps.agent_core.models import AgentRunType, AgentState
+from apps.agent_core.tracer import WorkflowTracer
 from apps.pantry.models import PantryCategory, PantryItem, User
 
 
@@ -121,10 +124,29 @@ def add_pantry_items_from_text(*, user: User, text: str) -> list[PantryItem]:
     """
     Parses free-form pantry text using the configured LLM and creates or updates
     (increments quantity) the extracted items in the user's pantry.
+    Traces the workflow using WorkflowTracer.
     """
-    extracted = get_llm_port().extract_ticket_items(raw_text=text)
-    default_expiry = timezone.now() + timedelta(days=7)
+    tracer = WorkflowTracer.start(
+        user=user,
+        run_type=AgentRunType.INGESTION,
+        initial_state=AgentState.PERCEIVING,
+        trigger_context={"source": "text", "raw_length": len(text), "preview": text[:100]},
+    )
 
+    t0 = time.perf_counter()
+    extracted = get_llm_port().extract_ticket_items(raw_text=text)
+    latency_ms = int((time.perf_counter() - t0) * 1000)
+
+    tracer.transition(
+        from_state=AgentState.IDLE,
+        to_state=AgentState.PERCEIVING,
+        reasoning_summary=f"Extracción de {len(extracted.items)} ingredientes desde texto vía LLM.",
+        metadata={"item_count": len(extracted.items)},
+        tokens_used=len(text) // 4,
+        latency_ms=latency_ms,
+    )
+
+    default_expiry = timezone.now() + timedelta(days=7)
     saved_items: list[PantryItem] = []
     for item in extracted.items:
         name = item.name.strip()[:120]
@@ -156,5 +178,15 @@ def add_pantry_items_from_text(*, user: User, text: str) -> list[PantryItem]:
                 expires_at=default_expiry,
             )
             saved_items.append(pantry_item)
+
+    tracer.complete(
+        reasoning_summary=f"{len(saved_items)} ingredientes guardados/actualizados en base de datos.",
+        metadata={"saved_count": len(saved_items)},
+        final_output={
+            "status": "success",
+            "items_count": len(saved_items),
+            "items": [item.name for item in saved_items],
+        },
+    )
 
     return saved_items

@@ -55,7 +55,7 @@ def authenticate_user(*, email: str, password: str) -> dict:
         "email": user.email,
         "type": "access",
         "iat": now,
-        "exp": now + timedelta(minutes=60),
+        "exp": now + timedelta(hours=24),
     }
     refresh_payload = {
         "sub": str(user.id),

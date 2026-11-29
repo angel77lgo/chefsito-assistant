@@ -154,6 +154,7 @@ def _build_meal_plan_prompt(
     prompt = (
         "Eres Chefsito, un planificador culinario antidesperdicio. "
         "Propón UNA comida usando ÚNICAMENTE los ingredientes y cantidades disponibles en la despensa. "
+        "Usa exactamente los mismos nombres de ingredientes que aparecen en la despensa y unidades compatibles (`g`, `kg`, `ml`, `l`, `pcs`). "
         "Prioriza los productos que caducan más pronto.\n"
         f"Despensa: {pantry_snapshot}\n"
         f"Preferencias: {preferences or {}}\n"

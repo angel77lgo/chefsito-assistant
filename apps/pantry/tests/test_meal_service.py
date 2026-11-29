@@ -250,3 +250,19 @@ def test_list_meal_history_and_endpoint(user):
     with pytest.raises(HttpError) as exc_info:
         list_meal_history_endpoint(request, status="UNKNOWN")
     assert exc_info.value.status_code == 400
+
+
+def test_validate_meal_plan_converts_compatible_units():
+    from apps.agent_core.validators import validate_meal_plan
+
+    pantry = [
+        {"name": "leche", "quantity": 1.0, "unit": "l"},
+        {"name": "pollo", "quantity": 1.0, "unit": "kg"},
+    ]
+    ingredients = [
+        {"name": "leche", "quantity": 200.0, "unit": "ml"},
+        {"name": "pollo", "quantity": 500.0, "unit": "g"},
+    ]
+    result = validate_meal_plan(ingredients=ingredients, pantry_snapshot=pantry)
+    assert result.is_valid is True
+    assert result.errors == []

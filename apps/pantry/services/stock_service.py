@@ -5,6 +5,8 @@ from uuid import UUID
 from django.db import transaction
 from django.utils import timezone
 
+from apps.agent_core.models import AgentRunType, AgentState
+from apps.agent_core.tracer import WorkflowTracer
 from apps.pantry.models import MealStatus, MealSuggestion, PantryItem, PantryUnit, User
 
 
@@ -100,6 +102,22 @@ def deduct_ingredients_for_recipe(
     deducted: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
 
+    tracer = None
+    if meal and meal.run:
+        tracer = WorkflowTracer.for_run(meal.run)
+        tracer.transition(
+            to_state=AgentState.COMMITTED,
+            reasoning_summary=f"Usuario confirmó platillo '{meal.title}'. Descontando stock de ingredientes.",
+            metadata={"recipe_id": str(meal.id)},
+        )
+    else:
+        tracer = WorkflowTracer.start(
+            user=user,
+            run_type="STOCK_DEDUCTION",
+            initial_state=AgentState.PERCEIVING,
+            trigger_context={"source": "manual_action", "recipe_id": str(recipe_id) if recipe_id else None},
+        )
+
     for entry in target_ingredients:
         if not isinstance(entry, dict):
             skipped.append({"reason": "invalid_entry", "entry": entry})
@@ -163,6 +181,11 @@ def deduct_ingredients_for_recipe(
         meal.status = MealStatus.COOKED
         meal.cooked_at = timezone.now()
         meal.save(update_fields=["status", "cooked_at"])
+
+    tracer.complete(
+        reasoning_summary=f"Stock actualizado. Descontados: {len(deducted)}, omitidos: {len(skipped)}.",
+        final_output={"deducted": deducted, "skipped": skipped},
+    )
 
     return {
         "recipe_id": str(meal.id) if meal else None,
