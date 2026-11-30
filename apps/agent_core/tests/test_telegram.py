@@ -291,3 +291,31 @@ def test_telegram_send_failure_is_traced_without_exception_content(conversation)
     detail = get_workflow_graph_detail(user, str(run.id))
     assert detail.status == "failed"
     assert "private reply" not in detail.model_dump_json()
+
+
+@pytest.mark.django_db
+def test_telegram_webhook_rejects_invalid_secret(client, settings):
+    settings.TELEGRAM_WEBHOOK_SECRET = "super-secret-token"
+    response = client.post(
+        "/api/v1/telegram/webhook/",
+        data=json.dumps({"update_id": 1}),
+        content_type="application/json",
+        HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN="wrong-token",
+    )
+    assert response.status_code == 403
+
+
+@pytest.mark.django_db
+def test_telegram_webhook_accepts_valid_secret_and_json_body(client, settings):
+    settings.TELEGRAM_WEBHOOK_SECRET = "super-secret-token"
+    payload = {"update_id": 1, "message": {"chat": {"id": 456}, "text": "/start"}}
+    with patch("apps.api.routers.telegram.handle_telegram_update") as mock_handle:
+        response = client.post(
+            "/api/v1/telegram/webhook/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN="super-secret-token",
+        )
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+    mock_handle.assert_called_once_with(payload)

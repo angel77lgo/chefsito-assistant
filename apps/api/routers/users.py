@@ -1,4 +1,4 @@
-from ninja import Router
+from ninja import Body, Router
 from ninja.errors import HttpError
 from apps.agent_core.models import (
     CommunicationChannel,
@@ -97,6 +97,6 @@ def link_telegram_endpoint(request, payload: TelegramTestIn):
 
 
 @router.post("/telegram/webhook/")
-def telegram_webhook_endpoint(request, payload: dict):
+def telegram_webhook_endpoint(request, payload: dict = Body(...)):
     handle_telegram_update(payload)
     return {"ok": True}

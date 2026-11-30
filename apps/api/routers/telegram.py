@@ -2,7 +2,7 @@ import hmac
 import logging
 from typing import Any
 from django.conf import settings
-from ninja import Router
+from ninja import Body, Router
 from ninja.errors import HttpError
 from apps.agent_core.telegram import handle_telegram_update
 
@@ -12,7 +12,7 @@ router = Router(tags=["telegram"])
 
 
 @router.post("/webhook/")
-def telegram_webhook(request, payload: dict[str, Any]):
+def telegram_webhook(request, payload: dict[str, Any] = Body(...)):
     """Receives incoming Telegram Bot API webhook updates."""
     expected_secret = (getattr(settings, "TELEGRAM_WEBHOOK_SECRET", "") or "").strip()
     if expected_secret:
