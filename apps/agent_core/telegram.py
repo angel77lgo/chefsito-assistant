@@ -154,8 +154,10 @@ def handle_telegram_update(update: dict[str, Any]) -> None:
 
     from apps.agent_core.conversational_agent import run_conversation
     from apps.agent_core.models import (
+        AgentRunType, AgentState,
         ChannelCommunication, CommunicationChannel, CommunicationDirection, DeliveryStatus,
     )
+    from apps.agent_core.tracer import WorkflowTracer
     from apps.pantry.models import User
 
     user = User.objects.filter(telegram_chat_id=str(chat_id)).first()
@@ -170,31 +172,53 @@ def handle_telegram_update(update: dict[str, Any]) -> None:
 
     if not text:
         return
+    tracer = WorkflowTracer.start(
+        user=user,
+        run_type=AgentRunType.CONVERSATION,
+        initial_state=AgentState.IDLE,
+        trigger_context={"source": "telegram", "channel": CommunicationChannel.TELEGRAM},
+    )
+    tracer.transition(
+        to_state=AgentState.PERCEIVING,
+        reasoning_summary="Telegram conversation turn received.",
+    )
     ChannelCommunication.objects.create(
         user=user, channel=CommunicationChannel.TELEGRAM,
         direction=CommunicationDirection.INBOUND, content=text,
+        related_run=tracer.run,
         metadata={"chat_id": str(chat_id), "telegram_message_id": message.get("message_id")},
     )
 
     metadata = {"chat_id": str(chat_id)}
+    processing_failed = False
     try:
+        tracer.transition(
+            to_state=AgentState.PLANNING,
+            reasoning_summary="Processing conversation turn.",
+        )
         reply, agent_metadata = run_conversation(user=user, message_text=text)
         metadata.update(agent_metadata)
     except ValueError:
+        processing_failed = True
+        tracer.fail(error_reason="Conversation action validation failed.")
         logger.exception("Invalid conversation action for user_id=%s", user.id)
         reply = "No pude aplicar esa acción. Comprueba la receta, el producto y la cantidad."
     except Exception:
+        processing_failed = True
+        tracer.fail(error_reason="Conversation processing failed.")
         logger.exception("Failed to generate Telegram reply for user_id=%s", user.id)
         reply = "Tuve un problema al consultar tu asistente. Intenta de nuevo en un momento."
 
     outbound = ChannelCommunication.objects.create(
         user=user, channel=CommunicationChannel.TELEGRAM,
         direction=CommunicationDirection.OUTBOUND_REPLY, content=reply,
+        related_run=tracer.run,
         delivery_status=DeliveryStatus.PENDING, metadata=metadata,
     )
     try:
         result = send_telegram_message(reply, chat_id=str(chat_id))
     except Exception as exc:
+        tracer.fail(error_reason="Telegram reply delivery failed.")
         outbound.delivery_status = DeliveryStatus.FAILED
         outbound.metadata["telegram_error"] = str(exc)
         outbound.save(update_fields=["delivery_status", "metadata"])
@@ -202,3 +226,5 @@ def handle_telegram_update(update: dict[str, Any]) -> None:
     outbound.delivery_status = DeliveryStatus.DELIVERED
     outbound.metadata["telegram_message_id"] = result.get("message_id")
     outbound.save(update_fields=["delivery_status", "metadata"])
+    if not processing_failed:
+        tracer.complete(reasoning_summary="Conversation turn processed and reply delivered.")

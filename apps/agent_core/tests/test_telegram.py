@@ -6,6 +6,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from apps.agent_core.models import (
+    AgentRun,
+    AgentRunType,
+    AgentState,
     CommunicationChannel,
     CommunicationDirection,
     DeliveryStatus,
@@ -210,3 +213,81 @@ def test_telegram_start_and_unlinked_preserved():
         handle_telegram_update({"message": {"chat": {"id": 456}, "text": "hola"}})
         assert "aún no está vinculada" in send.call_args.args[0]
     assert not ChannelCommunication.objects.exists()
+    assert not AgentRun.objects.exists()
+
+
+@pytest.mark.django_db
+def test_telegram_turns_are_linked_and_visible_without_message_content(conversation):
+    from apps.api.routers.workflows import list_user_workflows, get_workflow_graph_detail
+
+    user, message, _ = conversation
+    private_text = "private inbound message"
+    private_reply = "private outbound message"
+    with patch("apps.agent_core.conversational_agent.run_conversation",
+               return_value=(private_reply, {"arbitrary": private_text})):
+        message(private_text)
+        message(private_text)
+
+    runs = list(AgentRun.objects.filter(user=user))
+    assert len(runs) == 2
+    summaries = list_user_workflows(user)
+    assert len(summaries) == 2
+    assert all(s.status == "completed" and s.trigger_source == "telegram" for s in summaries)
+    for run in runs:
+        assert run.run_type == AgentRunType.CONVERSATION
+        assert run.current_state == AgentState.COMMITTED
+        assert run.trigger_context == {"source": "telegram", "channel": "TELEGRAM"}
+        assert list(run.transitions.values_list("to_state", flat=True)) == [
+            AgentState.PERCEIVING, AgentState.PLANNING, AgentState.COMMITTED,
+        ]
+        assert set(run.communications.values_list("direction", flat=True)) == {
+            CommunicationDirection.INBOUND, CommunicationDirection.OUTBOUND_REPLY,
+        }
+        detail = get_workflow_graph_detail(user, str(run.id))
+        serialized = detail.model_dump_json()
+        assert private_text not in serialized
+        assert private_reply not in serialized
+        assert detail.status == "completed"
+        assert detail.final_output is None
+        assert len(detail.edges) == 3
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("error", [ValueError("private input"), RuntimeError("private input")])
+def test_telegram_processing_failure_is_traced_without_exception_content(conversation, error):
+    from apps.api.routers.workflows import get_workflow_graph_detail
+
+    user, message, _ = conversation
+    with patch("apps.agent_core.conversational_agent.run_conversation", side_effect=error):
+        message("private input")
+    run = AgentRun.objects.get(user=user)
+    assert run.current_state == AgentState.FAILED
+    assert run.transitions.last().to_state == AgentState.FAILED
+    assert run.communications.count() == 2
+    assert run.communications.get(
+        direction=CommunicationDirection.OUTBOUND_REPLY,
+    ).delivery_status == DeliveryStatus.DELIVERED
+    detail = get_workflow_graph_detail(user, str(run.id))
+    assert detail.status == "failed"
+    assert "private input" not in detail.model_dump_json()
+
+
+@pytest.mark.django_db
+def test_telegram_send_failure_is_traced_without_exception_content(conversation):
+    from apps.api.routers.workflows import get_workflow_graph_detail
+
+    user, message, send = conversation
+    send.side_effect = TelegramSendError("private reply")
+    with pytest.raises(TelegramSendError):
+        message("hola")
+    run = AgentRun.objects.get(user=user)
+    assert run.current_state == AgentState.FAILED
+    assert run.error_reason == "Telegram reply delivery failed."
+    assert run.transitions.last().from_state == AgentState.PLANNING
+    assert run.communications.count() == 2
+    assert run.communications.get(
+        direction=CommunicationDirection.OUTBOUND_REPLY,
+    ).delivery_status == DeliveryStatus.FAILED
+    detail = get_workflow_graph_detail(user, str(run.id))
+    assert detail.status == "failed"
+    assert "private reply" not in detail.model_dump_json()

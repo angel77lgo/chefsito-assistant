@@ -61,6 +61,14 @@ class MealPlanSchema(BaseModel):
     prep_time_minutes: int = Field(default=20, ge=1)
 
 
+class WasteDecisionSchema(BaseModel):
+    objective: str = Field(..., min_length=1, max_length=240)
+    tools: list[Literal["observe_pantry", "read_meal_history", "read_preferences", "propose_recipe", "validate_recipe", "save_suggestion", "notify_user"]] = Field(default_factory=list)
+    decision_summary: str = Field(default="", max_length=1000)
+    recipe: Optional[MealPlanSchema] = None
+    finish: bool = False
+
+
 class ExtractedTicketItem(BaseModel):
     name: str = Field(..., min_length=1)
     category: Literal["PRODUCE", "DAIRY", "MEAT", "PANTRY"] = Field(
@@ -137,6 +145,23 @@ class LLMPort(ABC):
         """Classify a message without granting the model direct database access."""
         raise NotImplementedError
 
+    def decide_food_waste_action(
+        self, *, objective: str, observations: dict[str, Any],
+        prior_results: list[dict[str, Any]], errors: list[str],
+    ) -> WasteDecisionSchema:
+        """Select the next autonomous tools; runtime enforces limits and validation."""
+        return WasteDecisionSchema(
+            objective=objective,
+            tools=["observe_pantry", "read_meal_history", "read_preferences", "propose_recipe", "validate_recipe"],
+            decision_summary="Proponer una receta usando ingredientes próximos a caducar.",
+            recipe=self.generate_meal_plan(
+                pantry_snapshot=observations.get("pantry", []),
+                preferences=observations.get("preferences", {}),
+                feedback_errors=errors or None,
+            ) if observations.get("pantry") else None,
+            finish=not observations.get("pantry"),
+        )
+
 
 class DeterministicMockLLMPort(LLMPort):
     """Zero-cost deterministic mock for tests and offline evaluation."""
@@ -144,6 +169,18 @@ class DeterministicMockLLMPort(LLMPort):
     def plan_agent_turn(self, *, prompt: str, system_prompt: str = "",
                         history=None, pantry_snapshot=None) -> AgentTurnSchema:
         return self.interpret_message(text=prompt)
+
+    def decide_food_waste_action(self, *, objective, observations, prior_results, errors):
+        pantry = observations.get("pantry", [])
+        if not pantry:
+            return WasteDecisionSchema(objective=objective, tools=["observe_pantry"], decision_summary="No hay ingredientes aprovechables.", finish=True)
+        plan = self.generate_meal_plan(pantry_snapshot=pantry, preferences=observations.get("preferences", {}), feedback_errors=errors or None)
+        return WasteDecisionSchema(
+            objective=objective,
+            tools=["observe_pantry", "read_meal_history", "read_preferences", "propose_recipe", "validate_recipe", "save_suggestion", "notify_user"],
+            decision_summary="La simulación elige ingredientes con vencimiento más próximo y valida stock.",
+            recipe=plan,
+        )
 
     def interpret_message(self, *, text: str) -> ConversationIntentSchema:
         import re
@@ -264,7 +301,26 @@ class GeminiLLMPort(LLMPort):
             )
             return ConversationIntentSchema.model_validate_json(response.text)
         return _execute_with_logging(provider="gemini", model=self.model,
-                                     operation="interpret_message", fn=_call)
+                                      operation="interpret_message", fn=_call)
+
+    def decide_food_waste_action(self, *, objective, observations, prior_results, errors):
+        import json
+        prompt = (
+            "Eres un agente de prevención del desperdicio. Decide el siguiente paso y selecciona "
+            "sólo herramientas necesarias del catálogo. No afirmes que una acción se ejecutó. "
+            "El runtime valida stock/restricciones y controla iteraciones. Devuelve finish=true "
+            "si no hay una acción útil. Puedes incluir receta estructurada al elegir propose_recipe.\n"
+            f"Objetivo: {objective}\nObservaciones: {json.dumps(observations, ensure_ascii=False)}\n"
+            f"Resultados previos: {json.dumps(prior_results, ensure_ascii=False)}\n"
+            f"Errores/feedback: {json.dumps(errors, ensure_ascii=False)}"
+        )
+        def _call():
+            response = self.client.models.generate_content(
+                model=self.model, contents=prompt,
+                config={"response_mime_type": "application/json", "response_schema": WasteDecisionSchema},
+            )
+            return WasteDecisionSchema.model_validate_json(response.text)
+        return _execute_with_logging(provider="gemini", model=self.model, operation="decide_food_waste_action", fn=_call)
 
     def __init__(self, api_key: str, model: str = "gemini-2.5-flash"):
         from google import genai
@@ -357,7 +413,24 @@ class OpenAICompatibleLLMPort(LLMPort):
             )
             return ConversationIntentSchema.model_validate(completion.choices[0].message.parsed)
         return _execute_with_logging(provider="openai", model=self.model,
-                                     operation="interpret_message", fn=_call)
+                                      operation="interpret_message", fn=_call)
+
+    def decide_food_waste_action(self, *, objective, observations, prior_results, errors):
+        import json
+        prompt = (
+            "Decide el siguiente paso de un agente autónomo anti-desperdicio. Selecciona dinámicamente "
+            "herramientas del contrato; no ejecutes acciones ni declares resultados no presentes. "
+            "El runtime aplica validaciones duras y límites. Termina si no hay acciones útiles.\n"
+            f"Objetivo: {objective}\nObservaciones: {json.dumps(observations, ensure_ascii=False)}\n"
+            f"Resultados: {json.dumps(prior_results, ensure_ascii=False)}\nErrores: {json.dumps(errors, ensure_ascii=False)}"
+        )
+        def _call():
+            result = self.client.beta.chat.completions.parse(
+                model=self.model, messages=[{"role": "user", "content": prompt}],
+                response_format=WasteDecisionSchema,
+            )
+            return WasteDecisionSchema.model_validate(result.choices[0].message.parsed)
+        return _execute_with_logging(provider="openai", model=self.model, operation="decide_food_waste_action", fn=_call)
 
     def __init__(self, api_key: str, base_url: Optional[str] = None, model: str = "gpt-4o-mini"):
         from openai import OpenAI

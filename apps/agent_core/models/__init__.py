@@ -4,10 +4,12 @@ from django.db.models import F, Q
 
 
 class AgentRunType(models.TextChoices):
+    CONVERSATION = "CONVERSATION", "Conversation"
     MEAL_PLAN = "MEAL_PLAN", "Meal Plan"
     PANTRY_AUDIT = "PANTRY_AUDIT", "Pantry Audit"
     INGESTION = "INGESTION", "Ingestion"
     INTENT_ROUTER = "INTENT_ROUTER", "Intent Router"
+    FOOD_WASTE = "FOOD_WASTE", "Food Waste Prevention"
 
 
 class AgentState(models.TextChoices):
@@ -62,6 +64,8 @@ class AgentRun(models.Model):
     max_attempts = models.IntegerField(default=3)
     final_output = models.JSONField(null=True, blank=True)
     error_reason = models.TextField(null=True, blank=True)
+    execution_token = models.UUIDField(null=True, blank=True)
+    execution_lease_until = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

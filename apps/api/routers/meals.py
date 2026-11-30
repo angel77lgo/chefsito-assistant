@@ -1,13 +1,19 @@
 from ninja import Router
 from ninja.errors import HttpError
 from apps.api.auth import JWTAuth
-from apps.api.schemas.meals import ManualMealIn, ManualMealQueuedOut, MealSuggestionOut
+from apps.api.schemas.meals import (
+    ManualMealIn,
+    ManualMealQueuedOut,
+    ManualMealStatusOut,
+    MealSuggestionOut,
+)
 from apps.pantry.services.meal_service import (
     EmptyPantryError,
     InvalidMealStatusError,
     InvalidMealTypeError,
     MissingRequestedIngredientsError,
     enqueue_manual_meal,
+    get_manual_meal_status,
     list_user_meal_history,
 )
 from apps.pantry.services.stock_service import (
@@ -57,6 +63,14 @@ def create_manual_meal_endpoint(request, payload: ManualMealIn):
         "meal_type": run.trigger_context["meal_type"],
         "created_at": run.created_at.isoformat(),
     }
+
+
+@router.get("/manual/{run_id}/", auth=JWTAuth(), response=ManualMealStatusOut)
+def get_manual_meal_status_endpoint(request, run_id: str):
+    result = get_manual_meal_status(user=request.auth, run_id=run_id)
+    if result is None:
+        raise HttpError(404, "Solicitud de platillo no encontrada.")
+    return result
 
 
 @router.post("/{meal_id}/confirm-cooked/", auth=JWTAuth())

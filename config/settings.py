@@ -76,6 +76,10 @@ from datetime import timedelta  # noqa: E402
 from celery.schedules import crontab  # noqa: E402
 
 CELERY_BEAT_SCHEDULE = {
+    "run-food-waste-agent-hourly": {
+        "task": "agent_core.run_food_waste_sweep",
+        "schedule": crontab(minute=0),
+    },
     "generate-scheduled-meal-suggestions": {
         "task": "apps.pantry.tasks.generate_scheduled_meal_suggestions",
         "schedule": crontab(),
@@ -95,6 +99,8 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 # Telegram Configuration
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+TELEGRAM_USE_WEBHOOK = os.environ.get("TELEGRAM_USE_WEBHOOK", "false").lower() in ("true", "1", "yes")
+TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
 
 LOGGING = {
     "version": 1,

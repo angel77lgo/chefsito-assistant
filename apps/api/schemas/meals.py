@@ -1,3 +1,5 @@
+from typing import Literal
+
 from ninja import Schema
 from pydantic import Field
 
@@ -31,3 +33,9 @@ class MealSuggestionOut(Schema):
     status: str
     cooked_at: str | None = None
     created_at: str
+
+
+class ManualMealStatusOut(Schema):
+    run_id: str
+    status: Literal["pending", "ready", "needs_groceries", "failed"]
+    meal: MealSuggestionOut | None

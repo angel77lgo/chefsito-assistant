@@ -121,6 +121,8 @@ class UserPreference(models.Model):
     audit_days = models.JSONField(default=default_audit_days)
     audit_time = models.TimeField(default=time(8, 0, 0))
     meal_times = models.JSONField(default=default_meal_times)
+    dietary_restrictions = models.JSONField(default=list, blank=True)
+    disliked_ingredients = models.JSONField(default=list, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

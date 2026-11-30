@@ -1,6 +1,10 @@
 from decimal import Decimal
 from typing import Any, Optional
-from apps.agent_core.llm_port import LLMPort
+from uuid import UUID
+
+from pydantic import ValidationError
+
+from apps.agent_core.llm_port import LLMPort, MealPlanSchema
 from apps.agent_core.meal_agent import execute_meal_plan_run
 from apps.agent_core.models import AgentRun, AgentRunType, AgentState
 from apps.agent_core.tasks import plan_meal_task
@@ -131,6 +135,73 @@ def create_manual_meal(
     return MealSuggestion.objects.get(id=completed_run.final_output["suggestion_id"])
 
 
+def _serialize_meal(suggestion: MealSuggestion) -> dict[str, Any]:
+    return {
+        "id": str(suggestion.id),
+        "run_id": str(suggestion.run_id),
+        "meal_type": suggestion.meal_type,
+        "title": suggestion.title,
+        "ingredients": suggestion.ingredients,
+        "instructions": suggestion.instructions,
+        "prep_time_minutes": suggestion.prep_time_minutes,
+        "status": suggestion.status,
+        "cooked_at": suggestion.cooked_at.isoformat() if suggestion.cooked_at else None,
+        "created_at": suggestion.created_at.isoformat(),
+    }
+
+
+def _has_complete_recipe(suggestion: MealSuggestion) -> bool:
+    try:
+        recipe = MealPlanSchema(
+            title=suggestion.title,
+            ingredients=suggestion.ingredients,
+            instructions=suggestion.instructions,
+            prep_time_minutes=suggestion.prep_time_minutes,
+        )
+    except ValidationError:
+        return False
+    return (
+        bool(recipe.title.strip())
+        and all(ingredient.name.strip() for ingredient in recipe.ingredients)
+        and all(step.strip() for step in recipe.instructions)
+    )
+
+
+def get_manual_meal_status(*, user: User, run_id: str) -> dict[str, Any] | None:
+    try:
+        run_uuid = UUID(run_id)
+    except ValueError:
+        return None
+
+    run = AgentRun.objects.filter(
+        id=run_uuid,
+        user=user,
+        run_type=AgentRunType.MEAL_PLAN,
+        trigger_context__source="manual",
+    ).first()
+    if run is None:
+        return None
+
+    meal = None
+    if run.current_state == AgentState.COMMITTED:
+        suggestion = MealSuggestion.objects.filter(
+            user=user, run=run,
+        ).order_by("-created_at", "-id").first()
+        if suggestion is not None and _has_complete_recipe(suggestion):
+            status = "ready"
+            meal = _serialize_meal(suggestion)
+        else:
+            status = "failed"
+    elif run.current_state == AgentState.NEEDS_GROCERIES:
+        status = "needs_groceries"
+    elif run.current_state == AgentState.FAILED:
+        status = "failed"
+    else:
+        status = "pending"
+
+    return {"run_id": str(run.id), "status": status, "meal": meal}
+
+
 def list_user_meal_history(
     *,
     user: User,
@@ -160,18 +231,4 @@ def list_user_meal_history(
     safe_limit = max(1, min(limit, 100))
     suggestions = queryset.order_by("-created_at", "-id")[safe_offset : safe_offset + safe_limit]
 
-    return [
-        {
-            "id": str(s.id),
-            "run_id": str(s.run_id),
-            "meal_type": s.meal_type,
-            "title": s.title,
-            "ingredients": s.ingredients,
-            "instructions": s.instructions,
-            "prep_time_minutes": s.prep_time_minutes,
-            "status": s.status,
-            "cooked_at": s.cooked_at.isoformat() if s.cooked_at else None,
-            "created_at": s.created_at.isoformat(),
-        }
-        for s in suggestions
-    ]
+    return [_serialize_meal(suggestion) for suggestion in suggestions]

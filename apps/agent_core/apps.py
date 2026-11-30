@@ -33,6 +33,11 @@ class AgentCoreConfig(AppConfig):
     name = "apps.agent_core"
 
     def ready(self) -> None:
+        from django.conf import settings
+
+        if getattr(settings, "TELEGRAM_USE_WEBHOOK", False):
+            return
+
         is_runserver = "runserver" in sys.argv
         is_main_process = os.environ.get("RUN_MAIN") == "true" or "--noreload" in sys.argv
         if is_runserver and is_main_process:
