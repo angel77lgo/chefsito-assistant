@@ -146,9 +146,23 @@ def add_pantry_items_from_text(*, user: User, text: str) -> list[PantryItem]:
         latency_ms=latency_ms,
     )
 
+    saved_items = add_structured_pantry_items(user=user, items=extracted.items)
+
+    tracer.complete(
+        reasoning_summary=f"{len(saved_items)} ingredientes guardados/actualizados en base de datos.",
+        metadata={"saved_count": len(saved_items)},
+        final_output={"status": "success", "items_count": len(saved_items),
+                      "items": [item.name for item in saved_items]},
+    )
+    return saved_items
+
+
+@transaction.atomic
+def add_structured_pantry_items(*, user: User, items) -> list[PantryItem]:
+    """Persist already validated extracted items without a second LLM call."""
     default_expiry = timezone.now() + timedelta(days=7)
     saved_items: list[PantryItem] = []
-    for item in extracted.items:
+    for item in items:
         name = item.name.strip()[:120]
         normalized_name = " ".join(name.lower().split())[:120]
         added_qty = Decimal(str(item.quantity))
@@ -178,15 +192,5 @@ def add_pantry_items_from_text(*, user: User, text: str) -> list[PantryItem]:
                 expires_at=default_expiry,
             )
             saved_items.append(pantry_item)
-
-    tracer.complete(
-        reasoning_summary=f"{len(saved_items)} ingredientes guardados/actualizados en base de datos.",
-        metadata={"saved_count": len(saved_items)},
-        final_output={
-            "status": "success",
-            "items_count": len(saved_items),
-            "items": [item.name for item in saved_items],
-        },
-    )
 
     return saved_items

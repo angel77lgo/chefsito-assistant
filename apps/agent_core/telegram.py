@@ -152,8 +152,11 @@ def handle_telegram_update(update: dict[str, Any]) -> None:
         send_telegram_message(reply, chat_id=str(chat_id), parse_mode="Markdown")
         return
 
-    from apps.agent_core.llm_port import get_llm_port
-    from apps.pantry.models import PantryItem, User
+    from apps.agent_core.conversational_agent import run_conversation
+    from apps.agent_core.models import (
+        ChannelCommunication, CommunicationChannel, CommunicationDirection, DeliveryStatus,
+    )
+    from apps.pantry.models import User
 
     user = User.objects.filter(telegram_chat_id=str(chat_id)).first()
     if not user:
@@ -165,23 +168,37 @@ def handle_telegram_update(update: dict[str, Any]) -> None:
         send_telegram_message(reply, chat_id=str(chat_id), parse_mode="Markdown")
         return
 
-    pantry_qs = PantryItem.objects.filter(user=user, quantity__gt=0).order_by("name")[:20]
-    pantry_summary = ", ".join(
-        f"{item.name} ({item.quantity} {item.unit})" for item in pantry_qs
-    ) or "despensa vacía"
-
-    system_prompt = (
-        f"Eres Chefsito, un asistente personal de cocina y despensa amigable y directo en Telegram. "
-        f"Hablas con {user.name or user.email}. "
-        f"Si el usuario te saluda (hola, buenos días, etc.), preséntate brevemente como Chefsito y dile en qué puedes ayudarle. "
-        f"Su despensa actual tiene: {pantry_summary}. "
-        f"Responde de forma natural, breve y útil en español."
+    if not text:
+        return
+    ChannelCommunication.objects.create(
+        user=user, channel=CommunicationChannel.TELEGRAM,
+        direction=CommunicationDirection.INBOUND, content=text,
+        metadata={"chat_id": str(chat_id), "telegram_message_id": message.get("message_id")},
     )
 
+    metadata = {"chat_id": str(chat_id)}
     try:
-        reply = get_llm_port().chat(prompt=text, system_prompt=system_prompt)
+        reply, agent_metadata = run_conversation(user=user, message_text=text)
+        metadata.update(agent_metadata)
+    except ValueError:
+        logger.exception("Invalid conversation action for user_id=%s", user.id)
+        reply = "No pude aplicar esa acción. Comprueba la receta, el producto y la cantidad."
     except Exception:
         logger.exception("Failed to generate Telegram reply for user_id=%s", user.id)
         reply = "Tuve un problema al consultar tu asistente. Intenta de nuevo en un momento."
 
-    send_telegram_message(reply, chat_id=str(chat_id))
+    outbound = ChannelCommunication.objects.create(
+        user=user, channel=CommunicationChannel.TELEGRAM,
+        direction=CommunicationDirection.OUTBOUND_REPLY, content=reply,
+        delivery_status=DeliveryStatus.PENDING, metadata=metadata,
+    )
+    try:
+        result = send_telegram_message(reply, chat_id=str(chat_id))
+    except Exception as exc:
+        outbound.delivery_status = DeliveryStatus.FAILED
+        outbound.metadata["telegram_error"] = str(exc)
+        outbound.save(update_fields=["delivery_status", "metadata"])
+        raise
+    outbound.delivery_status = DeliveryStatus.DELIVERED
+    outbound.metadata["telegram_message_id"] = result.get("message_id")
+    outbound.save(update_fields=["delivery_status", "metadata"])

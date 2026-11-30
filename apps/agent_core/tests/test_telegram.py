@@ -17,6 +17,10 @@ from apps.agent_core.telegram import (
     send_telegram_message,
 )
 from apps.pantry.models import User
+from apps.agent_core.llm_port import DeterministicMockLLMPort
+from apps.agent_core.models import ChannelCommunication
+from apps.agent_core.telegram import handle_telegram_update
+from apps.pantry.models import PantryItem, MealSuggestion, MealStatus
 
 
 def _mock_urlopen_response(payload: dict):
@@ -114,3 +118,95 @@ def test_notify_user_telegram_failure_marks_failed(settings):
 
     assert comm.delivery_status == DeliveryStatus.FAILED
     assert "TELEGRAM_BOT_TOKEN" in comm.metadata["telegram_error"]
+
+
+@pytest.fixture
+def conversation():
+    user = User.objects.create(email="conversation@example.com", telegram_chat_id="123")
+    with patch("apps.agent_core.conversational_agent.get_llm_port",
+               return_value=DeterministicMockLLMPort()), patch(
+                   "apps.agent_core.telegram.send_telegram_message",
+                   return_value={"message_id": 99}) as send:
+        def message(text):
+            handle_telegram_update({"message": {"chat": {"id": 123}, "text": text,
+                                                "message_id": 1}})
+        yield user, message, send
+
+
+@pytest.mark.django_db
+def test_telegram_adds_and_increments_pantry(conversation):
+    user, message, _ = conversation
+    message("agrega 2 kg de arroz")
+    message("agrega 1 kg de arroz")
+    item = PantryItem.objects.get(user=user)
+    assert item.normalized_name == "arroz"
+    assert item.quantity == 3
+    assert item.unit == "kg"
+    assert item.category == "PANTRY"
+
+
+@pytest.mark.django_db
+def test_telegram_suggests_real_validated_meal(conversation):
+    from apps.agent_core.meal_agent import execute_meal_plan_run
+    user, message, send = conversation
+    message("agrega 2 kg de arroz")
+    with patch("apps.agent_core.meal_agent.execute_meal_plan_run",
+               wraps=execute_meal_plan_run) as execute:
+        message("qué puedo cocinar")
+    execute.assert_called_once()
+    meal = MealSuggestion.objects.get(user=user)
+    assert meal.run.current_state == "COMMITTED"
+    assert meal.ingredients[0]["name"] == "arroz"
+    assert meal.title in send.call_args.args[0]
+    assert PantryItem.objects.get(user=user).quantity == 2
+    assert send.call_count == 2  # meal workflow logs its own WEB_PANEL notification
+
+
+@pytest.mark.django_db
+def test_telegram_cooked_confirmation_deducts_only_once(conversation):
+    user, message, send = conversation
+    message("agrega 2 kg de arroz")
+    message("qué puedo cocinar")
+    message("ya lo cociné")
+    assert PantryItem.objects.get(user=user).quantity == 1
+    assert MealSuggestion.objects.get(user=user).status == MealStatus.COOKED
+    cooked_reply = send.call_args.args[0]
+    assert "¡Excelente trabajo!" in cooked_reply
+    assert "¿Qué te pareció?" in cooked_reply
+    assert "arroz" in cooked_reply
+    message("ya lo cociné")
+    assert PantryItem.objects.get(user=user).quantity == 1
+
+
+@pytest.mark.django_db
+def test_telegram_logs_inbound_and_outbound(conversation):
+    user, message, _ = conversation
+    message("hola")
+    logs = list(ChannelCommunication.objects.filter(user=user).order_by("created_at"))
+    assert [c.direction for c in logs] == [
+        CommunicationDirection.INBOUND, CommunicationDirection.OUTBOUND_REPLY]
+    assert all(c.channel == CommunicationChannel.TELEGRAM for c in logs)
+    assert logs[0].content == "hola"
+    assert logs[1].delivery_status == DeliveryStatus.DELIVERED
+    assert logs[1].metadata["telegram_message_id"] == 99
+
+
+@pytest.mark.django_db
+def test_telegram_failed_reply_is_logged(conversation):
+    user, message, send = conversation
+    send.side_effect = TelegramSendError("offline")
+    with pytest.raises(TelegramSendError):
+        message("hola")
+    assert ChannelCommunication.objects.get(
+        user=user, direction=CommunicationDirection.OUTBOUND_REPLY
+    ).delivery_status == DeliveryStatus.FAILED
+
+
+@pytest.mark.django_db
+def test_telegram_start_and_unlinked_preserved():
+    with patch("apps.agent_core.telegram.send_telegram_message") as send:
+        handle_telegram_update({"message": {"chat": {"id": 456}, "text": "/start"}})
+        assert "456" in send.call_args.args[0]
+        handle_telegram_update({"message": {"chat": {"id": 456}, "text": "hola"}})
+        assert "aún no está vinculada" in send.call_args.args[0]
+    assert not ChannelCommunication.objects.exists()
