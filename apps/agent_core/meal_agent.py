@@ -1,6 +1,7 @@
 from typing import Any, Optional
 from apps.agent_core.llm_port import LLMPort, get_llm_port
-from apps.agent_core.models import AgentRun, AgentState
+from apps.agent_core.models import AgentRun, AgentRunType, AgentState
+from apps.agent_core.tracer import WorkflowTracer
 from apps.agent_core.notifications import notify_user
 from apps.agent_core.state_machine import transition_run
 from apps.agent_core.validators import validate_meal_plan
@@ -43,7 +44,22 @@ def execute_meal_plan_run(*, run_id: str, llm_port: Optional[LLMPort] = None) ->
     meal_type = run.trigger_context.get("meal_type", MealType.LUNCH)
 
     try:
-        transition_run(run, AgentState.PERCEIVING, reasoning_summary="Reading user pantry.")
+        continuing_conversation = (
+            run.run_type == AgentRunType.CONVERSATION
+            and run.current_state == AgentState.PLANNING
+        )
+        input_metadata = {"stage": "meal_input", "meal_type": meal_type,
+                          "ingredient_names": run.trigger_context.get("ingredient_names")}
+        if continuing_conversation:
+            WorkflowTracer.for_run(run).transition(
+                to_state=run.current_state, reasoning_summary="Reading user pantry.",
+                metadata=input_metadata,
+            )
+        else:
+            transition_run(
+                run, AgentState.PERCEIVING, reasoning_summary="Reading user pantry.",
+                metadata=input_metadata,
+            )
         pantry_snapshot = _build_pantry_snapshot(
             str(run.user_id),
             ingredient_names=run.trigger_context.get("ingredient_names"),
@@ -52,9 +68,8 @@ def execute_meal_plan_run(*, run_id: str, llm_port: Optional[LLMPort] = None) ->
         if not pantry_snapshot:
             run.final_output = {"reason": "Pantry is empty."}
             run.save(update_fields=["final_output", "updated_at"])
-            transition_run(
-                run,
-                AgentState.NEEDS_GROCERIES,
+            WorkflowTracer.for_run(run).transition(
+                to_state=AgentState.NEEDS_GROCERIES,
                 reasoning_summary="Pantry is empty; cannot plan a meal.",
             )
             notify_user(
@@ -64,7 +79,8 @@ def execute_meal_plan_run(*, run_id: str, llm_port: Optional[LLMPort] = None) ->
             )
             return run
 
-        transition_run(run, AgentState.PLANNING, reasoning_summary="Starting meal planning.")
+        if not continuing_conversation:
+            transition_run(run, AgentState.PLANNING, reasoning_summary="Starting meal planning.")
 
         feedback_errors: Optional[list[str]] = None
         while run.attempt_count < run.max_attempts:
@@ -82,7 +98,8 @@ def execute_meal_plan_run(*, run_id: str, llm_port: Optional[LLMPort] = None) ->
                 run,
                 AgentState.VERIFYING,
                 reasoning_summary=f"Verifying plan attempt {run.attempt_count}.",
-                metadata={"title": plan.title, "ingredients": ingredients_dicts},
+                metadata={"stage": "meal_validation", "title": plan.title,
+                          "ingredients": ingredients_dicts},
             )
 
             validation = validate_meal_plan(
@@ -111,7 +128,8 @@ def execute_meal_plan_run(*, run_id: str, llm_port: Optional[LLMPort] = None) ->
                     run,
                     AgentState.COMMITTED,
                     reasoning_summary="Meal plan verified and committed.",
-                    metadata={"suggestion_id": str(suggestion.id)},
+                    metadata={"stage": "meal_persistence", "validation": "passed",
+                              "suggestion_id": str(suggestion.id)},
                 )
                 notify_user(
                     user_id=run.user_id,

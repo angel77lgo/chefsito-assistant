@@ -1,5 +1,7 @@
 from ninja import Router
 from ninja.errors import HttpError
+from django.http import StreamingHttpResponse
+from apps.pantry.services.manual_meal_events import stream_manual_meal_result
 from apps.api.auth import JWTAuth
 from apps.api.schemas.meals import (
     ManualMealIn,
@@ -71,6 +73,19 @@ def get_manual_meal_status_endpoint(request, run_id: str):
     if result is None:
         raise HttpError(404, "Solicitud de platillo no encontrada.")
     return result
+
+
+@router.get("/manual/{run_id}/events/", auth=JWTAuth())
+def stream_manual_meal_endpoint(request, run_id: str):
+    if get_manual_meal_status(user=request.auth, run_id=run_id) is None:
+        raise HttpError(404, "Solicitud de platillo no encontrada.")
+    response = StreamingHttpResponse(
+        stream_manual_meal_result(user=request.auth, run_id=run_id),
+        content_type="text/event-stream",
+    )
+    response["Cache-Control"] = "no-cache"
+    response["X-Accel-Buffering"] = "no"
+    return response
 
 
 @router.post("/{meal_id}/confirm-cooked/", auth=JWTAuth())

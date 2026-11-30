@@ -66,6 +66,7 @@ def deduct_ingredients_for_recipe(
     user: User,
     recipe_id: Optional[UUID | str] = None,
     ingredients: Optional[list[dict[str, Any]]] = None,
+    tracer=None,
 ) -> dict[str, Any]:
     """
     Deterministically deducts recipe ingredients from the user's pantry inside an
@@ -102,8 +103,10 @@ def deduct_ingredients_for_recipe(
     deducted: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
 
-    tracer = None
-    if meal and meal.run:
+    owns_completion = tracer is None
+    if tracer is not None:
+        pass
+    elif meal and meal.run:
         tracer = WorkflowTracer.for_run(meal.run)
         tracer.transition(
             to_state=AgentState.COMMITTED,
@@ -118,6 +121,12 @@ def deduct_ingredients_for_recipe(
             trigger_context={"source": "manual_action", "recipe_id": str(recipe_id) if recipe_id else None},
         )
 
+    tracer.transition(
+        to_state=tracer.run.current_state,
+        reasoning_summary="Stock action validated; applying deductions.",
+        metadata={"stage": "stock_validation", "recipe_id": str(meal.id) if meal else None,
+                  "ingredient_count": len(target_ingredients), "validation": "passed"},
+    )
     for entry in target_ingredients:
         if not isinstance(entry, dict):
             skipped.append({"reason": "invalid_entry", "entry": entry})
@@ -182,10 +191,20 @@ def deduct_ingredients_for_recipe(
         meal.cooked_at = timezone.now()
         meal.save(update_fields=["status", "cooked_at"])
 
-    tracer.complete(
+    tracer.transition(
+        to_state=tracer.run.current_state,
+        reasoning_summary="Stock changes persisted.",
+        metadata={"stage": "stock_persistence", "deducted": deducted,
+                  "skipped": [{"name": s.get("name"), "reason": s["reason"]} for s in skipped],
+                  "recipe_id": str(meal.id) if meal else None,
+                  "status": meal.status if meal else None},
+    )
+    if owns_completion:
+        tracer.complete(
         reasoning_summary=f"Stock actualizado. Descontados: {len(deducted)}, omitidos: {len(skipped)}.",
         final_output={"deducted": deducted, "skipped": skipped},
-    )
+        metadata={"stage": "operation_completion"},
+        )
 
     return {
         "recipe_id": str(meal.id) if meal else None,

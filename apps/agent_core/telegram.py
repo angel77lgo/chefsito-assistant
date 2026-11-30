@@ -196,8 +196,15 @@ def handle_telegram_update(update: dict[str, Any]) -> None:
             to_state=AgentState.PLANNING,
             reasoning_summary="Processing conversation turn.",
         )
-        reply, agent_metadata = run_conversation(user=user, message_text=text)
+        reply, agent_metadata = run_conversation(user=user, message_text=text, tracer=tracer)
         metadata.update(agent_metadata)
+        if agent_metadata.get("intent"):
+            tracer.transition(
+                to_state=tracer.run.current_state,
+                reasoning_summary="Conversation response prepared for Telegram.",
+                metadata={"stage": "response", "intent": agent_metadata["intent"],
+                          "delivery_status": DeliveryStatus.PENDING},
+            )
     except ValueError:
         processing_failed = True
         tracer.fail(error_reason="Conversation action validation failed.")
@@ -218,7 +225,8 @@ def handle_telegram_update(update: dict[str, Any]) -> None:
     try:
         result = send_telegram_message(reply, chat_id=str(chat_id))
     except Exception as exc:
-        tracer.fail(error_reason="Telegram reply delivery failed.")
+        tracer.fail(error_reason="Telegram reply delivery failed.",
+                    metadata={"stage": "delivery", "delivery_status": DeliveryStatus.FAILED})
         outbound.delivery_status = DeliveryStatus.FAILED
         outbound.metadata["telegram_error"] = str(exc)
         outbound.save(update_fields=["delivery_status", "metadata"])
@@ -227,4 +235,13 @@ def handle_telegram_update(update: dict[str, Any]) -> None:
     outbound.metadata["telegram_message_id"] = result.get("message_id")
     outbound.save(update_fields=["delivery_status", "metadata"])
     if not processing_failed:
-        tracer.complete(reasoning_summary="Conversation turn processed and reply delivered.")
+        if tracer.run.current_state == AgentState.COMMITTED:
+            tracer.transition(
+                to_state=tracer.run.current_state,
+                reasoning_summary="Conversation reply delivered.",
+                metadata={"stage": "delivery", "delivery_status": DeliveryStatus.DELIVERED},
+            )
+        tracer.complete(
+            reasoning_summary="Conversation turn processed and reply delivered.",
+            metadata={"stage": "delivery", "delivery_status": DeliveryStatus.DELIVERED},
+        )

@@ -119,7 +119,6 @@ def get_user_pantry(
     }
 
 
-@transaction.atomic
 def add_pantry_items_from_text(*, user: User, text: str) -> list[PantryItem]:
     """
     Parses free-form pantry text using the configured LLM and creates or updates
@@ -130,9 +129,21 @@ def add_pantry_items_from_text(*, user: User, text: str) -> list[PantryItem]:
         user=user,
         run_type=AgentRunType.INGESTION,
         initial_state=AgentState.PERCEIVING,
-        trigger_context={"source": "text", "raw_length": len(text), "preview": text[:100]},
+        trigger_context={"source": "text", "raw_length": len(text)},
     )
+    try:
+        return _ingest_pantry_text(user=user, text=text, tracer=tracer)
+    except Exception:
+        tracer.run.refresh_from_db()
+        tracer.fail(
+            error_reason="Pantry text ingestion failed.",
+            metadata={"stage": "operation_failure"},
+        )
+        raise
 
+
+@transaction.atomic
+def _ingest_pantry_text(*, user, text, tracer):
     t0 = time.perf_counter()
     extracted = get_llm_port().extract_ticket_items(raw_text=text)
     latency_ms = int((time.perf_counter() - t0) * 1000)
@@ -141,16 +152,15 @@ def add_pantry_items_from_text(*, user: User, text: str) -> list[PantryItem]:
         from_state=AgentState.IDLE,
         to_state=AgentState.PERCEIVING,
         reasoning_summary=f"Extracción de {len(extracted.items)} ingredientes desde texto vía LLM.",
-        metadata={"item_count": len(extracted.items)},
-        tokens_used=len(text) // 4,
+        metadata={"stage": "pantry_extraction", "item_count": len(extracted.items)},
         latency_ms=latency_ms,
     )
 
-    saved_items = add_structured_pantry_items(user=user, items=extracted.items)
+    saved_items = add_structured_pantry_items(user=user, items=extracted.items, tracer=tracer)
 
     tracer.complete(
         reasoning_summary=f"{len(saved_items)} ingredientes guardados/actualizados en base de datos.",
-        metadata={"saved_count": len(saved_items)},
+        metadata={"stage": "operation_completion", "saved_count": len(saved_items)},
         final_output={"status": "success", "items_count": len(saved_items),
                       "items": [item.name for item in saved_items]},
     )
@@ -158,10 +168,19 @@ def add_pantry_items_from_text(*, user: User, text: str) -> list[PantryItem]:
 
 
 @transaction.atomic
-def add_structured_pantry_items(*, user: User, items) -> list[PantryItem]:
+def add_structured_pantry_items(*, user: User, items, tracer=None) -> list[PantryItem]:
     """Persist already validated extracted items without a second LLM call."""
     default_expiry = timezone.now() + timedelta(days=7)
+    if tracer:
+        tracer.transition(
+            to_state=tracer.run.current_state,
+            reasoning_summary="Pantry items validated; applying seven-day default expiry.",
+            metadata={"stage": "pantry_validation", "validation": "passed",
+                      "expiry_policy": "default_seven_days",
+                      "expires_at": default_expiry.isoformat()},
+        )
     saved_items: list[PantryItem] = []
+    results = []
     for item in items:
         name = item.name.strip()[:120]
         normalized_name = " ".join(name.lower().split())[:120]
@@ -192,5 +211,20 @@ def add_structured_pantry_items(*, user: User, items) -> list[PantryItem]:
                 expires_at=default_expiry,
             )
             saved_items.append(pantry_item)
+        saved = saved_items[-1]
+        results.append({
+            "id": str(saved.id), "operation": "updated" if existing else "created",
+            "name": saved.name, "normalized_name": saved.normalized_name,
+            "added_quantity": str(added_qty), "quantity": str(saved.quantity),
+            "unit": saved.unit, "category": saved.category,
+            "expires_at": saved.expires_at.isoformat(),
+        })
 
+    if tracer:
+        tracer.transition(
+            to_state=AgentState.VERIFYING,
+            reasoning_summary="Pantry database changes saved.",
+            metadata={"stage": "pantry_persistence", "items": results,
+                      "saved_count": len(saved_items)},
+        )
     return saved_items

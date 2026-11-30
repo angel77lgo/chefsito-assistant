@@ -1,5 +1,7 @@
 from datetime import timedelta
 from uuid import uuid4
+import json
+from unittest.mock import MagicMock, patch
 
 import jwt
 import pytest
@@ -117,3 +119,62 @@ def test_manual_meal_poll_requires_complete_recipe_for_same_user_and_run(client,
     assert_not_ready()
     create_recipe(user, run, ingredients=[{"name": "Arroz"}])
     assert_not_ready()
+
+
+def test_events_requires_bearer_and_ownership(client, user, other_user, auth):
+    run = create_run(other_user)
+    url = f"{MANUAL_URL}{run.id}/events/"
+    assert client.get(url).status_code == 401
+    assert client.get(url, **auth).status_code == 404
+    assert client.get(f"{MANUAL_URL}invalid/events/", **auth).status_code == 404
+
+
+@pytest.mark.parametrize("state", [AgentState.COMMITTED, AgentState.FAILED, AgentState.NEEDS_GROCERIES])
+def test_events_terminal_matches_status(client, user, auth, state):
+    run = create_run(user, current_state=state)
+    create_recipe(user, run)
+    url = f"{MANUAL_URL}{run.id}/"
+    expected = client.get(url, **auth).json()
+    response = client.get(url + "events/", **auth)
+    assert response.status_code == 200
+    assert response["Content-Type"] == "text/event-stream"
+    assert response["X-Accel-Buffering"] == "no"
+    body = b"".join(response.streaming_content).decode()
+    assert json.loads(body.removeprefix("data: ").strip()) == expected
+
+
+def test_events_subscribes_before_recheck_and_cleans_up(client, user, auth):
+    run = create_run(user)
+    redis = MagicMock()
+    subscription = redis.__enter__.return_value.pubsub.return_value.__enter__.return_value
+
+    def complete(channel):
+        assert channel == f"manual-meal:{run.id}"
+        AgentRun.objects.filter(pk=run.id).update(current_state=AgentState.FAILED)
+
+    subscription.subscribe.side_effect = complete
+    with patch("apps.pantry.services.manual_meal_events.redis_client", return_value=redis):
+        response = client.get(f"{MANUAL_URL}{run.id}/events/", **auth)
+        body = b"".join(response.streaming_content).decode()
+    assert json.loads(body.removeprefix("data: ").strip())["status"] == "failed"
+    redis.__exit__.assert_called_once()
+    redis.__enter__.return_value.pubsub.return_value.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_task_publishes_terminal_status(user, raises):
+    from apps.agent_core.tasks import plan_meal_task
+
+    run = create_run(user, current_state=AgentState.FAILED)
+    redis = MagicMock()
+    with patch("apps.agent_core.tasks.execute_meal_plan_run", return_value=run) as execute, \
+         patch("apps.pantry.services.manual_meal_events.redis_client", return_value=redis):
+        if raises:
+            execute.side_effect = RuntimeError("private error")
+            with pytest.raises(RuntimeError):
+                plan_meal_task(str(run.id))
+        else:
+            plan_meal_task(str(run.id))
+    channel, payload = redis.__enter__.return_value.publish.call_args.args
+    assert channel == f"manual-meal:{run.id}"
+    assert json.loads(payload) == {"run_id": str(run.id), "status": "failed", "meal": None}

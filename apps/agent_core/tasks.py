@@ -1,12 +1,21 @@
 from celery import shared_task
 from apps.agent_core.meal_agent import execute_meal_plan_run
-from apps.agent_core.models import AgentRun
+from apps.agent_core.models import AgentRun, AgentState
+from apps.pantry.services.manual_meal_events import publish_manual_meal_result
 from apps.pantry.models import User
 
 
 @shared_task(name="agent_core.plan_meal_task")
 def plan_meal_task(run_id: str) -> dict:
-    run = execute_meal_plan_run(run_id=run_id)
+    try:
+        run = execute_meal_plan_run(run_id=run_id)
+    except Exception:
+        run = AgentRun.objects.get(pk=run_id)
+        run.current_state = AgentState.FAILED
+        run.save(update_fields=["current_state", "updated_at"])
+        publish_manual_meal_result(run)
+        raise
+    publish_manual_meal_result(run)
     return {
         "agent_run_id": str(run.id),
         "state": run.current_state,

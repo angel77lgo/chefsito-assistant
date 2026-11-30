@@ -146,6 +146,35 @@ def test_telegram_adds_and_increments_pantry(conversation):
     assert item.quantity == 3
     assert item.unit == "kg"
     assert item.category == "PANTRY"
+    runs = list(AgentRun.objects.filter(user=user).order_by("created_at"))
+    assert len(runs) == 2
+    for run, operation, quantity in zip(runs, ["created", "updated"], ["2.0", "3.00"]):
+        assert run.run_type == AgentRunType.CONVERSATION
+        assert run.current_state == AgentState.COMMITTED
+        stages = {
+            transition.metadata["stage"]: transition.metadata
+            for transition in run.transitions.all() if "stage" in transition.metadata
+        }
+        assert list(stages) == [
+            "decision", "pantry_intent", "pantry_validation", "pantry_persistence",
+            "response", "delivery",
+        ]
+        assert stages["decision"]["intent"] == "add_pantry"
+        assert stages["decision"]["item_count"] == 1
+        assert stages["response"]["intent"] == "add_pantry"
+        assert stages["response"]["delivery_status"] == DeliveryStatus.PENDING
+        assert stages["pantry_intent"]["intent"] == "add_pantry"
+        assert stages["pantry_intent"]["items"][0]["name"] == "arroz"
+        assert stages["pantry_validation"]["validation"] == "passed"
+        assert stages["pantry_validation"]["expiry_policy"] == "default_seven_days"
+        result = stages["pantry_persistence"]["items"][0]
+        assert result["operation"] == operation
+        assert result["id"] == str(item.id)
+        assert float(result["quantity"]) == float(quantity)
+        assert result["unit"] == item.unit
+        assert result["expires_at"] == stages["pantry_validation"]["expires_at"]
+        assert stages["delivery"]["delivery_status"] == DeliveryStatus.DELIVERED
+    assert item.expires_at.isoformat() == result["expires_at"]
 
 
 @pytest.mark.django_db
@@ -224,7 +253,7 @@ def test_telegram_turns_are_linked_and_visible_without_message_content(conversat
     private_text = "private inbound message"
     private_reply = "private outbound message"
     with patch("apps.agent_core.conversational_agent.run_conversation",
-               return_value=(private_reply, {"arbitrary": private_text})):
+               return_value=(private_reply, {"intent": "freeform", "arbitrary": private_text})):
         message(private_text)
         message(private_text)
 
@@ -238,8 +267,16 @@ def test_telegram_turns_are_linked_and_visible_without_message_content(conversat
         assert run.current_state == AgentState.COMMITTED
         assert run.trigger_context == {"source": "telegram", "channel": "TELEGRAM"}
         assert list(run.transitions.values_list("to_state", flat=True)) == [
-            AgentState.PERCEIVING, AgentState.PLANNING, AgentState.COMMITTED,
+            AgentState.PERCEIVING, AgentState.PLANNING, AgentState.PLANNING,
+            AgentState.COMMITTED,
         ]
+        # The conversation engine is mocked here; its decision stage is covered above.
+        stages = [transition.metadata for transition in run.transitions.all()
+                  if "stage" in transition.metadata]
+        assert [stage["stage"] for stage in stages] == ["response", "delivery"]
+        assert stages[0]["intent"] == "freeform"
+        assert stages[0]["delivery_status"] == DeliveryStatus.PENDING
+        assert all(stage["delivery_status"] == DeliveryStatus.DELIVERED for stage in stages[1:])
         assert set(run.communications.values_list("direction", flat=True)) == {
             CommunicationDirection.INBOUND, CommunicationDirection.OUTBOUND_REPLY,
         }
@@ -249,7 +286,7 @@ def test_telegram_turns_are_linked_and_visible_without_message_content(conversat
         assert private_reply not in serialized
         assert detail.status == "completed"
         assert detail.final_output is None
-        assert len(detail.edges) == 3
+        assert len(detail.edges) == run.transitions.count() == 4
 
 
 @pytest.mark.django_db

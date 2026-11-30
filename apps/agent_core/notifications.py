@@ -66,6 +66,15 @@ def notify_user(
         related_meal=related_meal,
         metadata=resolved_metadata,
     )
+    if related_run:
+        from apps.agent_core.tracer import WorkflowTracer
+        WorkflowTracer.for_run(related_run).transition(
+            to_state=related_run.current_state,
+            reasoning_summary="Workflow notification recorded.",
+            metadata={"stage": "delivery", "channel": channel,
+                      "communication_id": str(communication.id),
+                      "delivery_status": resolved_status},
+        )
     logger.info(
         "User notification created | id=%s user_id=%s channel=%s run_id=%s meal_id=%s",
         communication.id,
