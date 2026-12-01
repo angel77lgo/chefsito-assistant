@@ -45,7 +45,7 @@ Asistente inteligente de cocina y gestión de despensa construido con Django, Dj
    - **Celery / Redis:** `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`
    - **LLM:** `LLM_PROVIDER` (`mock`, `openai`, `gemini`), `LLM_API_KEY`, `LLM_MODEL`
    - **MinIO:** `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET`, `MINIO_SECURE`
-   - **Telegram:** `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_USE_WEBHOOK`, `TELEGRAM_WEBHOOK_SECRET`
+   - **Telegram:** `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_USE_WEBHOOK`, `TELEGRAM_WEBHOOK_SECRET`. Para usar el webhook, configura el mismo secreto en Telegram y en `TELEGRAM_WEBHOOK_SECRET`; sin él, el endpoint rechaza las solicitudes.
 
 ## Ejecución local
 
