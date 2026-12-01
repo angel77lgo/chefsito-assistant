@@ -86,3 +86,58 @@ def validate_meal_plan(
         errors=errors,
         missing_ingredients=missing,
     )
+
+
+def validate_dietary_preferences(
+    ingredients: list[dict[str, Any]],
+    preferences: dict[str, Any],
+    pantry_snapshot: list[dict[str, Any]] | None = None,
+) -> list[str]:
+    """Deterministic guardrail that verifies ingredients against dietary restrictions and dislikes."""
+    names = [" ".join(str(i.get("name", "")).lower().split()) for i in ingredients]
+    errors: list[str] = []
+    restrictions = {
+        "-".join(str(r).lower().replace("_", " ").split())
+        for r in preferences.get("dietary_restrictions", [])
+    }
+
+    def has_any(terms: tuple[str, ...]) -> bool:
+        return any(term in name for term in terms for name in names)
+
+    meat_terms = (
+        "pollo", "pavo", "res", "cerdo", "carne", "pescado", "fish", "meat",
+        "marisco", "camarón", "atun", "atún", "jamón", "salchicha",
+    )
+    dairy_terms = ("leche", "queso", "yogur", "yogurt", "crema", "mantequilla", "dairy")
+    egg_terms = ("huevo", "egg")
+    gluten_terms = ("trigo", "harina", "pan", "pasta", "cebada", "centeno", "gluten")
+    categories_by_name = {
+        " ".join(str(item.get("name", "")).lower().split()): item.get("category")
+        for item in pantry_snapshot or []
+    }
+    recipe_categories = {
+        categories_by_name.get(" ".join(str(item.get("name", "")).lower().split()))
+        for item in ingredients
+    }
+    if restrictions & {"vegetarian", "vegetariano", "vegetariana"} and (
+        has_any(meat_terms) or "MEAT" in recipe_categories
+    ):
+        errors.append("La receta no cumple la restricción vegetariana.")
+    if restrictions & {"vegan", "vegano", "vegana"} and (
+        has_any(meat_terms + dairy_terms + egg_terms)
+        or recipe_categories & {"MEAT", "DAIRY"}
+    ):
+        errors.append("La receta no cumple la restricción vegana.")
+    if restrictions & {"dairy-free", "sin-lacteos", "sin-lácteos", "lactose-free", "sin-lactosa"} and has_any(dairy_terms):
+        errors.append("La receta contiene lácteos.")
+    if restrictions & {"gluten-free", "sin-gluten", "celiaco", "celíaco"} and has_any(gluten_terms):
+        errors.append("La receta puede contener gluten.")
+    for restriction in preferences.get("dietary_restrictions", []):
+        restriction = " ".join(str(restriction).lower().split())
+        if restriction and any(restriction in name for name in names):
+            errors.append(f"La receta contiene el ingrediente restringido '{restriction}'.")
+    for disliked in preferences.get("disliked_ingredients", []):
+        disliked = " ".join(str(disliked).lower().split())
+        if disliked and any(disliked in name for name in names):
+            errors.append(f"La receta contiene el ingrediente no deseado '{disliked}'.")
+    return errors

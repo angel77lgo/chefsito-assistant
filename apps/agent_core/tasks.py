@@ -57,3 +57,27 @@ def run_food_waste_sweep() -> int:
         if run:
             count += 1
     return count
+
+
+@shared_task(name="agent_core.run_scheduled_meal_task", bind=True, max_retries=2, default_retry_delay=30)
+def run_scheduled_meal_task(self, run_id: str) -> dict:
+    from apps.agent_core.scheduled_meal_agent import execute_scheduled_meal_run
+
+    try:
+        run = execute_scheduled_meal_run(run_id=run_id)
+    except Exception as exc:
+        run = AgentRun.objects.get(pk=run_id)
+        retries = int(run.trigger_context.get("task_retries", 0))
+        if retries >= self.max_retries:
+            raise
+        run.trigger_context = {**run.trigger_context, "task_retries": retries + 1}
+        run.current_state = AgentState.IDLE
+        run.error_reason = str(exc)
+        run.save(update_fields=["trigger_context", "current_state", "error_reason", "updated_at"])
+        raise self.retry(exc=exc)
+    return {
+        "agent_run_id": str(run.id),
+        "state": run.current_state,
+        "attempt_count": run.attempt_count,
+        "final_output": run.final_output,
+    }

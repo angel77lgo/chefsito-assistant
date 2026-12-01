@@ -1,22 +1,22 @@
 from celery import shared_task
 from django.utils import timezone
-from apps.agent_core.llm_port import get_llm_port
 from apps.agent_core.notifications import notify_user
-from apps.pantry.models import MealSuggestion, MealType, PantryItem, User, UserPreference
+from apps.agent_core.scheduled_meal_agent import enqueue_scheduled_meal_run
+from apps.pantry.models import MealType, User, UserPreference
 from apps.pantry.services.pantry_service import get_user_pantry
 
 
 @shared_task
 def generate_scheduled_meal_suggestions() -> int:
     """
-    Checks active users' configured meal_times and generates 3 meal alternatives
-    for any meal_type matching the current HH:MM that hasn't been generated today.
+    Checks active users' configured meal_times and enqueues an autonomous
+    scheduled meal AgentRun for any meal_type matching the current HH:MM
+    that hasn't been generated today.
     """
     now = timezone.localtime()
     current_hhmm = now.strftime("%H:%M")
-    today = now.date()
-    llm = get_llm_port()
-    created_count = 0
+    today_iso = now.date().isoformat()
+    enqueued_count = 0
 
     preferences_qs = UserPreference.objects.select_related("user").filter(user__is_active=True)
     for pref in preferences_qs:
@@ -25,48 +25,16 @@ def generate_scheduled_meal_suggestions() -> int:
             if meal_times.get(meal_type) != current_hhmm:
                 continue
 
-            already_exists = MealSuggestion.objects.filter(
+            run = enqueue_scheduled_meal_run(
                 user=pref.user,
                 meal_type=meal_type,
-                created_at__date=today,
-            ).exists()
-            if already_exists:
-                continue
-
-            pantry_snapshot = list(
-                PantryItem.objects.filter(user=pref.user, quantity__gt=0)
-                .order_by("expires_at")
-                .values("name", "category", "quantity", "unit", "expires_at")
+                scheduled_date=today_iso,
+                source="scheduled",
             )
-            if not pantry_snapshot:
-                continue
+            if run is not None:
+                enqueued_count += 1
 
-            for item in pantry_snapshot:
-                item["quantity"] = float(item["quantity"])
-                item["expires_at"] = item["expires_at"].isoformat()
-
-            user_prefs = {
-                "dietary_restrictions": pref.dietary_restrictions,
-                "disliked_ingredients": pref.disliked_ingredients,
-                "meal_type": meal_type,
-            }
-
-            for _ in range(3):
-                plan = llm.generate_meal_plan(
-                    pantry_snapshot=pantry_snapshot,
-                    preferences=user_prefs,
-                )
-                MealSuggestion.objects.create(
-                    user=pref.user,
-                    meal_type=meal_type,
-                    title=plan.title[:200],
-                    ingredients=[ing.model_dump() for ing in plan.ingredients],
-                    instructions=plan.instructions,
-                    prep_time_minutes=plan.prep_time_minutes,
-                )
-                created_count += 1
-
-    return created_count
+    return enqueued_count
 
 
 @shared_task(name="apps.pantry.tasks.audit_pantry_stock")

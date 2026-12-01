@@ -69,6 +69,24 @@ class WasteDecisionSchema(BaseModel):
     finish: bool = False
 
 
+class ScheduledMealDecisionSchema(BaseModel):
+    objective: str = Field(..., min_length=1, max_length=240)
+    tools: list[Literal[
+        "observe_pantry",
+        "read_meal_history",
+        "read_preferences",
+        "read_today_meals",
+        "propose_recipes",
+        "validate_recipes",
+        "save_suggestions",
+        "notify_user",
+    ]] = Field(default_factory=list)
+    decision_summary: str = Field(default="", max_length=1000)
+    recipes: list[MealPlanSchema] = Field(default_factory=list)
+    finish: bool = False
+    skip_reason: Optional[str] = None
+
+
 class ExtractedTicketItem(BaseModel):
     name: str = Field(..., min_length=1)
     category: Literal["PRODUCE", "DAIRY", "MEAT", "PANTRY"] = Field(
@@ -162,6 +180,55 @@ class LLMPort(ABC):
             finish=not observations.get("pantry"),
         )
 
+    def decide_scheduled_meal_action(
+        self,
+        *,
+        meal_type: str,
+        objective: str,
+        observations: dict[str, Any],
+        prior_results: list[dict[str, Any]],
+        errors: list[str],
+        target_count: int = 3,
+    ) -> ScheduledMealDecisionSchema:
+        """Select the next autonomous tools for scheduled meal planning."""
+        if observations.get("today_meals"):
+            return ScheduledMealDecisionSchema(
+                objective=objective,
+                tools=["read_today_meals"],
+                decision_summary="Ya existen sugerencias vigentes para esta comida hoy.",
+                finish=True,
+                skip_reason="Ya existen sugerencias para esta comida hoy.",
+            )
+        pantry = observations.get("pantry", [])
+        if not pantry:
+            return ScheduledMealDecisionSchema(
+                objective=objective,
+                tools=["observe_pantry"],
+                decision_summary="No hay ingredientes disponibles en despensa.",
+                finish=True,
+                skip_reason="Despensa vacía.",
+            )
+        recipe = self.generate_meal_plan(
+            pantry_snapshot=pantry,
+            preferences={**(observations.get("preferences") or {}), "meal_type": meal_type},
+            feedback_errors=errors or None,
+        )
+        return ScheduledMealDecisionSchema(
+            objective=objective,
+            tools=[
+                "observe_pantry",
+                "read_meal_history",
+                "read_preferences",
+                "read_today_meals",
+                "propose_recipes",
+                "validate_recipes",
+                "save_suggestions",
+                "notify_user",
+            ],
+            decision_summary=f"Proponer alternativas para {meal_type} priorizando caducidad.",
+            recipes=[recipe],
+        )
+
 
 class DeterministicMockLLMPort(LLMPort):
     """Zero-cost deterministic mock for tests and offline evaluation."""
@@ -180,6 +247,75 @@ class DeterministicMockLLMPort(LLMPort):
             tools=["observe_pantry", "read_meal_history", "read_preferences", "propose_recipe", "validate_recipe", "save_suggestion", "notify_user"],
             decision_summary="La simulación elige ingredientes con vencimiento más próximo y valida stock.",
             recipe=plan,
+        )
+
+    def decide_scheduled_meal_action(
+        self,
+        *,
+        meal_type: str,
+        objective: str,
+        observations: dict[str, Any],
+        prior_results: list[dict[str, Any]],
+        errors: list[str],
+        target_count: int = 3,
+    ) -> ScheduledMealDecisionSchema:
+        if observations.get("today_meals"):
+            return ScheduledMealDecisionSchema(
+                objective=objective,
+                tools=["read_today_meals"],
+                decision_summary="Ya existen sugerencias vigentes para esta comida hoy.",
+                finish=True,
+                skip_reason="Ya existen sugerencias para esta comida hoy.",
+            )
+        pantry = observations.get("pantry", [])
+        if not pantry:
+            return ScheduledMealDecisionSchema(
+                objective=objective,
+                tools=["observe_pantry"],
+                decision_summary="No hay ingredientes disponibles.",
+                finish=True,
+                skip_reason="Despensa vacía.",
+            )
+        sorted_items = sorted(
+            pantry,
+            key=lambda x: (x.get("expires_at") is None, str(x.get("expires_at") or "")),
+        )
+        prefixes = ("Quick", "Baked", "Sautéed")
+        recipes: list[MealPlanSchema] = []
+        for idx in range(max(1, target_count)):
+            item = sorted_items[idx % len(sorted_items)]
+            qty = min(float(item["quantity"]), 1.0)
+            unit = item.get("unit", "pcs")
+            recipes.append(
+                MealPlanSchema(
+                    title=f"{prefixes[idx % len(prefixes)]} {item['name']} ({meal_type.title()})",
+                    ingredients=[
+                        IngredientSpec(
+                            name=item["name"],
+                            quantity=qty if qty > 0 else 1.0,
+                            unit=unit,
+                        )
+                    ],
+                    instructions=[
+                        f"Prepare {item['name']} ({qty if qty > 0 else 1.0} {unit}) for {meal_type.lower()}."
+                    ],
+                    prep_time_minutes=15 + idx * 5,
+                )
+            )
+        return ScheduledMealDecisionSchema(
+            objective=objective,
+            tools=[
+                "observe_pantry",
+                "read_meal_history",
+                "read_preferences",
+                "read_today_meals",
+                "propose_recipes",
+                "validate_recipes",
+                "save_suggestions",
+                "notify_user",
+            ],
+            decision_summary=f"La simulación propone {len(recipes)} alternativas para {meal_type} priorizando caducidad.",
+            recipes=recipes,
         )
 
     def interpret_message(self, *, text: str) -> ConversationIntentSchema:
@@ -322,6 +458,45 @@ class GeminiLLMPort(LLMPort):
             return WasteDecisionSchema.model_validate_json(response.text)
         return _execute_with_logging(provider="gemini", model=self.model, operation="decide_food_waste_action", fn=_call)
 
+    def decide_scheduled_meal_action(
+        self,
+        *,
+        meal_type: str,
+        objective: str,
+        observations: dict[str, Any],
+        prior_results: list[dict[str, Any]],
+        errors: list[str],
+        target_count: int = 3,
+    ) -> ScheduledMealDecisionSchema:
+        import json
+        prompt = (
+            f"Eres un agente autónomo planificador de comidas para {meal_type}. "
+            f"Propón hasta {target_count} recetas variadas usando únicamente ingredientes disponibles, "
+            "priorizando caducidad y respetando restricciones/historial. "
+            "Selecciona sólo herramientas necesarias del catálogo. Devuelve finish=true si ya hay comidas hoy o no hay acción útil.\n"
+            f"Objetivo: {objective}\nObservaciones: {json.dumps(observations, ensure_ascii=False)}\n"
+            f"Resultados previos: {json.dumps(prior_results, ensure_ascii=False)}\n"
+            f"Errores/feedback: {json.dumps(errors, ensure_ascii=False)}"
+        )
+
+        def _call() -> ScheduledMealDecisionSchema:
+            response = self.client.models.generate_content(
+                model=self.model,
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json",
+                    "response_schema": ScheduledMealDecisionSchema,
+                },
+            )
+            return ScheduledMealDecisionSchema.model_validate_json(response.text)
+
+        return _execute_with_logging(
+            provider="gemini",
+            model=self.model,
+            operation="decide_scheduled_meal_action",
+            fn=_call,
+        )
+
     def __init__(self, api_key: str, model: str = "gemini-2.5-flash"):
         from google import genai
         from google.genai import types
@@ -431,6 +606,41 @@ class OpenAICompatibleLLMPort(LLMPort):
             )
             return WasteDecisionSchema.model_validate(result.choices[0].message.parsed)
         return _execute_with_logging(provider="openai", model=self.model, operation="decide_food_waste_action", fn=_call)
+
+    def decide_scheduled_meal_action(
+        self,
+        *,
+        meal_type: str,
+        objective: str,
+        observations: dict[str, Any],
+        prior_results: list[dict[str, Any]],
+        errors: list[str],
+        target_count: int = 3,
+    ) -> ScheduledMealDecisionSchema:
+        import json
+        prompt = (
+            f"Decide el siguiente paso de un agente autónomo planificador de {meal_type}. "
+            f"Propón hasta {target_count} recetas variadas usando únicamente ingredientes disponibles, "
+            "priorizando caducidad y respetando restricciones/historial. "
+            "Selecciona dinámicamente herramientas del contrato; el runtime aplica validaciones duras.\n"
+            f"Objetivo: {objective}\nObservaciones: {json.dumps(observations, ensure_ascii=False)}\n"
+            f"Resultados: {json.dumps(prior_results, ensure_ascii=False)}\nErrores: {json.dumps(errors, ensure_ascii=False)}"
+        )
+
+        def _call() -> ScheduledMealDecisionSchema:
+            result = self.client.beta.chat.completions.parse(
+                model=self.model,
+                messages=[{"role": "user", "content": prompt}],
+                response_format=ScheduledMealDecisionSchema,
+            )
+            return ScheduledMealDecisionSchema.model_validate(result.choices[0].message.parsed)
+
+        return _execute_with_logging(
+            provider="openai",
+            model=self.model,
+            operation="decide_scheduled_meal_action",
+            fn=_call,
+        )
 
     def __init__(self, api_key: str, base_url: Optional[str] = None, model: str = "gpt-4o-mini"):
         from openai import OpenAI
