@@ -2,7 +2,7 @@ from ninja import File, Router, UploadedFile
 from ninja.errors import HttpError
 from apps.api.auth import JWTAuth
 from apps.api.schemas.images import ImageUploadOut
-from apps.pantry.services.user_service import (
+from apps.pantry.services.image_service import (
     ImageTooLargeError,
     InvalidImageError,
     upload_user_image,

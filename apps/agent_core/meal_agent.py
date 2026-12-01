@@ -5,22 +5,18 @@ from apps.agent_core.tracer import WorkflowTracer
 from apps.agent_core.notifications import notify_user
 from apps.agent_core.state_machine import transition_run
 from apps.agent_core.validators import validate_meal_plan
-from apps.pantry.models import MealStatus, MealSuggestion, MealType, PantryItem
+from apps.pantry.models import MealStatus, MealSuggestion, MealType
+from apps.pantry.services.pantry_service import available_pantry_items, normalize_ingredient_names
 
 
 def _build_pantry_snapshot(
     user_id: str,
     ingredient_names: Optional[list[str]] = None,
 ) -> list[dict[str, Any]]:
-    queryset = PantryItem.objects.filter(user_id=user_id, quantity__gt=0)
-    if ingredient_names:
-        normalized = [
-            " ".join(name.strip().lower().split())
-            for name in ingredient_names
-            if name.strip()
-        ]
-        if normalized:
-            queryset = queryset.filter(normalized_name__in=normalized)
+    queryset = available_pantry_items(user_id=user_id)
+    normalized = normalize_ingredient_names(ingredient_names)
+    if normalized:
+        queryset = queryset.filter(normalized_name__in=normalized)
 
     items = queryset.order_by("expires_at", "id")
     return [

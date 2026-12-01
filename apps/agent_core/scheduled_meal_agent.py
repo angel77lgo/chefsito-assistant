@@ -21,10 +21,10 @@ from apps.pantry.models import (
     MealStatus,
     MealSuggestion,
     MealType,
-    PantryItem,
     User,
     UserPreference,
 )
+from apps.pantry.services.pantry_service import fresh_pantry_snapshot as _pantry_snapshot
 
 MAX_ITERATIONS = 6
 DEFAULT_TARGET_SUGGESTIONS = 3
@@ -55,23 +55,6 @@ def _log(run: AgentRun, *, state: str, summary: str, metadata: dict[str, Any]) -
         reasoning_summary=summary,
         metadata=metadata,
     )
-
-
-def _pantry_snapshot(user: User) -> list[dict[str, Any]]:
-    return [
-        {
-            "name": item.name,
-            "quantity": float(item.quantity),
-            "unit": item.unit,
-            "expires_at": item.expires_at.isoformat(),
-            "category": item.category,
-        }
-        for item in PantryItem.objects.filter(
-            user=user,
-            quantity__gt=0,
-            expires_at__gte=timezone.now(),
-        ).order_by("expires_at", "id")
-    ]
 
 
 def _preferences(user: User) -> dict[str, Any]:

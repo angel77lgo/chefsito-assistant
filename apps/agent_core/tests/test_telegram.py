@@ -330,25 +330,40 @@ def test_telegram_send_failure_is_traced_without_exception_content(conversation)
     assert "private reply" not in detail.model_dump_json()
 
 
+@pytest.fixture(params=["/api/v1/telegram/webhook/", "/api/v1/users/telegram/webhook/"])
+def webhook_url(request):
+    return request.param
+
+
 @pytest.mark.django_db
-def test_telegram_webhook_rejects_invalid_secret(client, settings):
-    settings.TELEGRAM_WEBHOOK_SECRET = "super-secret-token"
-    response = client.post(
-        "/api/v1/telegram/webhook/",
-        data=json.dumps({"update_id": 1}),
-        content_type="application/json",
-        HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN="wrong-token",
-    )
+@pytest.mark.parametrize(
+    ("configured_secret", "header"),
+    [
+        ("super-secret-token", {"HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN": "wrong-token"}),
+        ("super-secret-token", {}),
+        ("", {}),
+    ],
+)
+def test_telegram_webhook_rejects_invalid_secret(client, settings, webhook_url, configured_secret, header):
+    settings.TELEGRAM_WEBHOOK_SECRET = configured_secret
+    with patch("apps.api.routers.telegram.handle_telegram_update") as mock_handle:
+        response = client.post(
+            webhook_url,
+            data=json.dumps({"update_id": 1}),
+            content_type="application/json",
+            **header,
+        )
     assert response.status_code == 403
+    mock_handle.assert_not_called()
 
 
 @pytest.mark.django_db
-def test_telegram_webhook_accepts_valid_secret_and_json_body(client, settings):
+def test_telegram_webhook_accepts_valid_secret_and_json_body(client, settings, webhook_url):
     settings.TELEGRAM_WEBHOOK_SECRET = "super-secret-token"
     payload = {"update_id": 1, "message": {"chat": {"id": 456}, "text": "/start"}}
     with patch("apps.api.routers.telegram.handle_telegram_update") as mock_handle:
         response = client.post(
-            "/api/v1/telegram/webhook/",
+            webhook_url,
             data=json.dumps(payload),
             content_type="application/json",
             HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN="super-secret-token",

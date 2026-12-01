@@ -2,7 +2,9 @@ import time
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 from django.db import transaction
+from django.db.models import QuerySet
 from django.utils import timezone
 from apps.agent_core.llm_port import get_llm_port
 from apps.agent_core.models import AgentRunType, AgentState
@@ -12,6 +14,30 @@ from apps.pantry.models import PantryCategory, PantryItem, User
 
 class InvalidPantryCategoryError(ValueError):
     """Raised when an unknown pantry category filter is provided."""
+
+
+def available_pantry_items(*, user_id: UUID | str) -> QuerySet[PantryItem]:
+    return PantryItem.objects.filter(user_id=user_id, quantity__gt=0)
+
+
+def normalize_ingredient_names(names: list[str] | None) -> list[str]:
+    return [" ".join(name.lower().split()) for name in names or [] if name and name.strip()]
+
+
+def fresh_pantry_snapshot(user: User) -> list[dict[str, Any]]:
+    items = available_pantry_items(user_id=user.pk).filter(
+        expires_at__gte=timezone.now(),
+    ).order_by("expires_at", "id")
+    return [
+        {
+            "name": item.name,
+            "quantity": float(item.quantity),
+            "unit": item.unit,
+            "expires_at": item.expires_at.isoformat(),
+            "category": item.category,
+        }
+        for item in items
+    ]
 
 
 def _serialize_pantry_item(item: PantryItem, *, now: datetime) -> dict[str, Any]:
@@ -39,9 +65,10 @@ def _query_user_pantry_items(
     if category is not None and category not in PantryCategory.values:
         raise InvalidPantryCategoryError(f"Invalid pantry category: '{category}'.")
 
-    queryset = PantryItem.objects.filter(user=user)
-    if not include_empty:
-        queryset = queryset.filter(quantity__gt=Decimal("0.00"))
+    queryset = (
+        PantryItem.objects.filter(user=user)
+        if include_empty else available_pantry_items(user_id=user.pk)
+    )
     if category is not None:
         queryset = queryset.filter(category=category)
 

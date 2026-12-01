@@ -15,10 +15,11 @@ router = Router(tags=["telegram"])
 def telegram_webhook(request, payload: dict[str, Any] = Body(...)):
     """Receives incoming Telegram Bot API webhook updates."""
     expected_secret = (getattr(settings, "TELEGRAM_WEBHOOK_SECRET", "") or "").strip()
-    if expected_secret:
-        received_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-        if not hmac.compare_digest(received_secret, expected_secret):
-            raise HttpError(403, "Invalid Telegram webhook secret token.")
+    received_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not expected_secret or not hmac.compare_digest(
+        received_secret.encode(), expected_secret.encode(),
+    ):
+        raise HttpError(403, "Invalid Telegram webhook secret token.")
 
     try:
         handle_telegram_update(payload)

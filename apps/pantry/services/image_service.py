@@ -1,4 +1,5 @@
 import uuid
+from apps.pantry.models import User, UserImage
 from config.storage import get_presigned_url, upload_bytes
 
 
@@ -62,3 +63,10 @@ def process_image(*, prefix: str, data: bytes, content_type: str | None) -> dict
         "content_type": detected_type,
         "size": len(data),
     }
+
+
+def upload_user_image(*, user: User, data: bytes, content_type: str | None) -> dict:
+    """Store an image under the user's prefix and record its URL."""
+    result = process_image(prefix=f"users/{user.id}", data=data, content_type=content_type)
+    UserImage.objects.create(user=user, url=result["url"])
+    return result

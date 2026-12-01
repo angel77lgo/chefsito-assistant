@@ -3,12 +3,7 @@ import jwt
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import transaction
-from apps.pantry.services.image_service import (
-    ImageTooLargeError,
-    InvalidImageError,
-    process_image,
-)
-from apps.pantry.models import User, UserImage, UserPreference
+from apps.pantry.models import User, UserPreference
 
 
 class EmailAlreadyRegisteredError(Exception):
@@ -70,17 +65,3 @@ def authenticate_user(*, email: str, password: str) -> dict:
         "token_type": "bearer",
         "user": user,
     }
-
-
-def upload_user_image(*, user: User, data: bytes, content_type: str | None) -> dict:
-    """
-    Delegates image validation and upload to image_service under the user's prefix,
-    and records the resulting URL in UserImage.
-    """
-    result = process_image(
-        prefix=f"users/{user.id}",
-        data=data,
-        content_type=content_type,
-    )
-    UserImage.objects.create(user=user, url=result["url"])
-    return result

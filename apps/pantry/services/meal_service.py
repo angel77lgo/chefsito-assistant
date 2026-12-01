@@ -1,4 +1,3 @@
-from decimal import Decimal
 from typing import Any, Optional
 from uuid import UUID
 
@@ -8,7 +7,8 @@ from apps.agent_core.llm_port import LLMPort, MealPlanSchema
 from apps.agent_core.meal_agent import execute_meal_plan_run
 from apps.agent_core.models import AgentRun, AgentRunType, AgentState
 from apps.agent_core.tasks import plan_meal_task
-from apps.pantry.models import MealStatus, MealSuggestion, MealType, PantryItem, User
+from apps.pantry.models import MealStatus, MealSuggestion, MealType, User
+from apps.pantry.services.pantry_service import available_pantry_items, normalize_ingredient_names
 
 _MEAL_TYPE_ALIASES: dict[str, MealType] = {
     "breakfast": MealType.BREAKFAST,
@@ -58,25 +58,19 @@ def _prepare_manual_meal_run(
 ) -> AgentRun:
     resolved_meal_type = _normalize_meal_type(meal_type)
     available_names = set(
-        PantryItem.objects.filter(user=user, quantity__gt=Decimal("0.00"))
+        available_pantry_items(user_id=user.pk)
         .values_list("normalized_name", flat=True)
     )
 
     if not available_names:
         raise EmptyPantryError("Tu despensa está vacía. Agrega ingredientes primero.")
 
-    normalized_requested: list[str] = []
-    if ingredient_names:
-        normalized_requested = [
-            " ".join(name.strip().lower().split())
-            for name in ingredient_names
-            if name and name.strip()
-        ]
-        missing = [name for name in normalized_requested if name not in available_names]
-        if missing:
-            raise MissingRequestedIngredientsError(
-                f"Ingredientes no disponibles en tu despensa: {', '.join(missing)}."
-            )
+    normalized_requested = normalize_ingredient_names(ingredient_names)
+    missing = [name for name in normalized_requested if name not in available_names]
+    if missing:
+        raise MissingRequestedIngredientsError(
+            f"Ingredientes no disponibles en tu despensa: {', '.join(missing)}."
+        )
 
     return AgentRun.objects.create(
         user=user,
